@@ -369,11 +369,45 @@ class Engine:
         log("Nothing was submitted. Open each finalist, click Check Submission, then submit.")
 
 
+def explore_data(brain, region, dataset):
+    """Read the Data page through the API: pick fields from their descriptions, not by guessing."""
+    base = dict(region=region if not dataset else "USA", delay=1, universe="TOP3000", instrumentType="EQUITY")
+    if dataset and ":" in dataset:                       # e.g. --fields EUR:option8
+        base["region"], dataset = dataset.split(":", 1)
+        base["universe"] = {"USA": "TOP3000", "EUR": "TOP2500", "ASI": "MINVOL1M", "GLB": "TOP3000"}.get(base["region"], "TOP3000")
+    url = f"{API}/data-fields" if dataset else f"{API}/data-sets"
+    params = dict(base, limit=50, offset=0, **({"dataset.id": dataset} if dataset else {}))
+    rows = []
+    while True:
+        r = brain.request("GET", url, params=params)
+        page = r.json().get("results", []) if r.ok else []
+        rows += page
+        if len(page) < 50:
+            break
+        params["offset"] += 50
+    if not rows:
+        print(f"Nothing returned ({r.status_code}): {r.text[:200]}")
+        return
+    if dataset:
+        print(f"{len(rows)} fields in {dataset} ({base['region']}). Fewer alphas = less crowded = lower prod-correlation.\n")
+        for f in sorted(rows, key=lambda f: f.get("alphaCount") or 0):
+            print(f"{f.get('id'):45} {f.get('type', ''):7} cov {f.get('coverage')}  alphas {f.get('alphaCount')}  "
+                  f"users {f.get('userCount')}\n    {(f.get('description') or '')[:150]}")
+    else:
+        print(f"{len(rows)} datasets in {base['region']} D1 (sorted by fewest alphas):\n")
+        for d in sorted(rows, key=lambda d: d.get("alphaCount") or 0):
+            extra = {k: v for k, v in d.items() if "ultiplier" in k or "pyramid" in k.lower()}
+            print(f"{d.get('id'):22} {(d.get('category') or {}).get('id', ''):14} alphas {d.get('alphaCount')}  "
+                  f"value {d.get('valueScore')}  fields {d.get('fieldCount')}  {d.get('name')} {extra or ''}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ideas", help="comma-separated idea names to run (default: all)")
     ap.add_argument("--max-sims", type=int, default=400, help="simulations to send this run (default 400)")
     ap.add_argument("--dry", action="store_true", help="print the probes and exit, no login")
+    ap.add_argument("--datasets", metavar="REGION", help="list datasets (category, alphas, value score) and exit")
+    ap.add_argument("--fields", metavar="DATASET", help="list a dataset's fields with descriptions and exit")
     args = ap.parse_args()
     os.makedirs(RESULTS, exist_ok=True)
     chosen = [i for i in IDEAS if not args.ideas or i["name"] in args.ideas.split(",")]
@@ -387,6 +421,9 @@ def main():
             print(f"  up to {min(n, MAX_VARIANTS)} variations per implementation if the probe shows a signal")
         return
     email, password = credentials()
+    if args.datasets or args.fields:
+        explore_data(Brain(email, password), args.datasets or "USA", args.fields)
+        os._exit(0)
     Engine(Brain(email, password), chosen, args.max_sims).run()
     os._exit(0)
 

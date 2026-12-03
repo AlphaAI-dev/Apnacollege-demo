@@ -19,6 +19,68 @@ Fields that turn out not to exist on your account are skipped automatically.
 
 IDEAS = [
     dict(
+        name="iv_premium", region="USA", category="option",
+        idea="Stocks whose option-implied volatility is high relative to the volatility they actually realise "
+             "earn higher future returns: the implied-minus-realised volatility spread prices a risk premium "
+             "(Bali & Hovakimian 2009). First run: the opposite bet had Sharpe -1.26, confirming the direction.",
+        data="implied_volatility_call_120 is the option market's volatility forecast; parkinson_volatility_120 / "
+             "historical_volatility_120 measure the volatility the stock actually showed over the same horizon.",
+        ops="ts_backfill fills short gaps in option data; the ratio or difference measures the spread; ts_mean "
+            "smooths it; group_rank compares within peers so the bet is not on volatile sectors.",
+        fieldsets=[{"X": "implied_volatility_call_120", "Y": "parkinson_volatility_120"},
+                   {"X": "implied_volatility_call_120", "Y": "historical_volatility_120"},
+                   {"X": "implied_volatility_mean_120", "Y": "parkinson_volatility_120"}],
+        exprs=["group_rank(ts_backfill({X}, 5) / ts_backfill({Y}, 5), {G})",
+               "group_rank(ts_mean(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {d}), {G})"],
+        windows=[20, 60], groups=["subindustry", "industry"],
+        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name="iv_premium_liquid", region="USA", category="option",
+        idea="Same volatility-premium idea on the liquid TOP1000, where option prices are most informative and "
+             "the signal does not depend on small stocks (sub-universe robustness).",
+        data="implied_volatility_call_120 vs parkinson_volatility_120 (implied vs realised volatility).",
+        ops="ts_backfill fills gaps; ratio/difference measures the spread; ts_mean smooths; group_rank within peers.",
+        fieldsets=[{"X": "implied_volatility_call_120", "Y": "parkinson_volatility_120"},
+                   {"X": "implied_volatility_call_120", "Y": "historical_volatility_120"}],
+        exprs=["group_rank(ts_backfill({X}, 5) / ts_backfill({Y}, 5), {G})",
+               "group_rank(ts_mean(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {d}), {G})"],
+        windows=[20, 60], groups=["subindustry", "industry"],
+        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP1000",
+    ),
+    dict(
+        name="call_put_spread", region="USA", category="option",
+        idea="Informed traders who expect good news buy calls, pushing call implied volatility above put implied "
+             "volatility; stocks with a high call-minus-put volatility spread outperform (Cremers & Weinbaum 2010).",
+        data="implied_volatility_call_X and implied_volatility_put_X are the implied volatilities of calls and puts "
+             "on the same stock and horizon; their difference reveals one-sided demand.",
+        ops="ts_backfill fills gaps; the difference is the spread; ts_mean smooths daily noise; group_rank within peers.",
+        fieldsets=[{"X": "implied_volatility_call_120", "Y": "implied_volatility_put_120"},
+                   {"X": "implied_volatility_call_30", "Y": "implied_volatility_put_30"}],
+        exprs=["group_rank(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {G})",
+               "group_rank(ts_mean(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {d}), {G})"],
+        windows=[5, 20], groups=["subindustry", "industry"],
+        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name="iv_innovation", region="USA", category="option",
+        idea="A rise in call implied volatility signals buying pressure from optimistic informed traders and a rise "
+             "in put implied volatility signals pessimism; stocks whose call IV rose more than put IV outperform "
+             "(An, Ang, Bali & Cakici 2014).",
+        data="changes in implied_volatility_call_120 and implied_volatility_put_120 over the window.",
+        ops="ts_backfill fills gaps; ts_delta measures the change; the difference nets call against put demand; "
+            "group_rank within peers.",
+        fieldsets=[{"X": "implied_volatility_call_120", "Y": "implied_volatility_put_120"}],
+        exprs=["group_rank(ts_delta(ts_backfill({X}, 5), {d}) - ts_delta(ts_backfill({Y}, 5), {d}), {G})"],
+        windows=[20, 60], groups=["subindustry", "industry"],
+        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+]
+
+# Tested and showed no signal (best Sharpe under 0.5 on 2026-12-03). Kept for the record;
+# their results are cached, so moving one back into IDEAS costs no simulations.
+RETIRED = [
+    dict(
         name="pead_surprise", region="USA", category="sentiment",
         idea="Post-earnings-announcement drift: after a positive earnings surprise the price keeps "
              "drifting up for weeks because investors under-react to the news.",
