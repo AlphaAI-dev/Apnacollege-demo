@@ -39,7 +39,6 @@ Stop any time with Control+C; a rerun the same day continues towards the target.
 import argparse
 import copy
 import csv
-import getpass
 import json
 import os
 import random
@@ -49,7 +48,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from brain_search import API, MAX_CONCURRENT, Brain, rating
+from brain_search import API, MAX_CONCURRENT, Brain, credentials
 
 STATE_FILE = "results/auto_state_v3.json"
 LOG_FILE = "results/auto_log.txt"
@@ -411,8 +410,7 @@ def main():
     os.makedirs("results", exist_ok=True)
     state = load_state()
     tried = set(state["tried"])
-    email = os.environ.get("BRAIN_EMAIL") or input("BRAIN email: ")
-    password = os.environ.get("BRAIN_PASSWORD") or getpass.getpass("BRAIN password: ")
+    email, password = credentials()
     brain = Brain(email, password)
     allowed_templates(brain)
     catalogs = {r: (UNIVERSES.get(r, ["TOP3000"])[0], load_catalog(brain, r, UNIVERSES.get(r, ["TOP3000"])[0]))

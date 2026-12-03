@@ -23,16 +23,32 @@ simulation to results/brain_<timestamp>.csv.
 import argparse
 import csv
 import getpass
+import json
 import os
+import warnings
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import requests
+warnings.filterwarnings("ignore", message="urllib3 v2 only supports OpenSSL")  # harmless on macOS
+import requests  # noqa: E402
+from urllib.parse import urljoin  # noqa: E402
 
 API = "https://api.worldquantbrain.com"
 PLATFORM = "https://platform.worldquantbrain.com"
+SESSION_FILE = os.path.expanduser("~/.brain_session.json")   # saved login, so the face check isn't needed every run
+CRED_FILE = os.path.expanduser("~/.brain_credentials")        # optional: ["email", "password"]
+
+
+def credentials():
+    """Email and password from env vars, ~/.brain_credentials, or a prompt."""
+    if os.environ.get("BRAIN_EMAIL") and os.environ.get("BRAIN_PASSWORD"):
+        return os.environ["BRAIN_EMAIL"], os.environ["BRAIN_PASSWORD"]
+    if os.path.exists(CRED_FILE):
+        email, password = json.load(open(CRED_FILE))
+        return email, password
+    return input("BRAIN email: "), getpass.getpass("BRAIN password: ")
 MAX_CONCURRENT = 3  # BRAIN runs at most 3 simulations at a time per user
 
 # Fitness ratings from the "Simulation results" doc.
@@ -176,22 +192,54 @@ class Brain:
         self.session.auth = (email, password)
         self.lock = threading.Lock()
         self.multi_ok = True  # set False once BRAIN says multi-simulation isn't allowed
-        self.login()
+        try:
+            self.session.cookies.update(json.load(open(SESSION_FILE)))
+        except Exception:
+            pass
+        if self.authenticated():
+            print("Logged in to BRAIN (saved session, no face check needed).")
+        else:
+            self.login()
+
+    def authenticated(self):
+        try:
+            r = self.session.get(f"{API}/authentication", timeout=60)
+            return r.status_code == 200 and "user" in (r.json() if r.content else {})
+        except Exception:
+            return False
+
+    def save_session(self):
+        try:
+            with open(SESSION_FILE, "w") as f:
+                json.dump(requests.utils.dict_from_cookiejar(self.session.cookies), f)
+            os.chmod(SESSION_FILE, 0o600)
+        except Exception:
+            pass
 
     def login(self):
-        r = self.session.post(f"{API}/authentication")
+        r = self.session.post(f"{API}/authentication", json={"expiry": 14400})
         body = r.json() if r.content else {}
         if "user" in body:
+            self.save_session()
             print("Logged in to BRAIN.")
             return
-        if "inquiry" in body:
-            # BRAIN sometimes asks for a biometric check before API access.
-            input(f"Complete the biometric check at {r.url}/persona?inquiry={body['inquiry']} "
-                  "then press Enter...")
-            self.session.post(f"{r.url}/persona", json=body)
-            print("Logged in to BRAIN.")
-            return
-        sys.exit(f"Login failed ({r.status_code}): {body}")
+        persona = r.headers.get("WWW-Authenticate") == "persona" or "inquiry" in body
+        if not persona:
+            sys.exit(f"Login failed ({r.status_code}): {body}  - check your email and password.")
+        loc = r.headers.get("Location") or f"/authentication/persona?inquiry={body.get('inquiry')}"
+        url = urljoin(r.url, loc)
+        print("\nBRAIN wants a face check (biometrics) before the script can log in.")
+        for _ in range(5):
+            input(f"1. Open this link in your browser and finish the check:\n   {url}\n"
+                  "2. When the page says it's done, come back here and press Enter... ")
+            self.session.post(url)
+            if self.authenticated():
+                self.save_session()
+                print("Logged in to BRAIN. The login is saved, so the next runs won't ask again "
+                      "until BRAIN's session expires (a few hours).")
+                return
+            print("BRAIN doesn't see the check as finished yet. Finish it in the browser, then press Enter again.\n")
+        sys.exit("Face check not completed. Run the script again when you're ready.")
 
     def request(self, method, url, **kwargs):
         """Send a request, re-logging in on 401, waiting out 429s, retrying timeouts and 5xx errors."""
@@ -205,8 +253,9 @@ class Brain:
                 time.sleep(min(120, 10 * 2 ** attempt))  # gateway errors: BRAIN is overloaded
                 continue
             if r.status_code == 401:
-                with self.lock:
-                    self.login()
+                with self.lock:          # only one thread logs in; the others reuse its session
+                    if not self.authenticated():
+                        self.login()
                 continue
             if r.status_code == 429:
                 time.sleep(float(r.headers.get("Retry-After", 10)))
@@ -488,8 +537,7 @@ def main():
             print(c["name"])
         return
 
-    email = os.environ.get("BRAIN_EMAIL") or input("BRAIN email: ")
-    password = os.environ.get("BRAIN_PASSWORD") or getpass.getpass("BRAIN password: ")
+    email, password = credentials()
     brain = Brain(email, password)
 
     if args.submitted:

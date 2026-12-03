@@ -26,7 +26,6 @@ Usage:
 """
 import argparse
 import csv
-import getpass
 import hashlib
 import itertools
 import json
@@ -38,7 +37,7 @@ from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 
-from brain_search import API, PLATFORM, Brain
+from brain_search import API, PLATFORM, Brain, credentials
 from ideas import IDEAS
 
 RESULTS = "results"
@@ -387,8 +386,7 @@ def main():
             n = len(idea["windows"]) * len(idea["groups"]) * len(idea["neutral"]) * len(idea["decays"])
             print(f"  up to {min(n, MAX_VARIANTS)} variations per implementation if the probe shows a signal")
         return
-    email = os.environ.get("BRAIN_EMAIL") or input("BRAIN email: ")
-    password = os.environ.get("BRAIN_PASSWORD") or getpass.getpass("BRAIN password: ")
+    email, password = credentials()
     Engine(Brain(email, password), chosen, args.max_sims).run()
     os._exit(0)
 
