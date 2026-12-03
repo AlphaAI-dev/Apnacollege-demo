@@ -1,0 +1,397 @@
+#!/usr/bin/env python3
+"""
+Consultant alpha engine (v4): tests the ideas written in ideas.py, the way the
+consultant guidelines ask, and never submits anything.
+
+For every idea it:
+  1. PROBE    runs each implementation once with its first settings (TOP3000).
+  2. EXPLORE  if the probe shows a signal (|Sharpe| >= 1.0), runs simple variations:
+              the idea's windows, groups, neutralizations and decays (max 24 per line).
+  3. ROBUST   an alpha that clears Sharpe 1.58 / fitness 1.0 with no failed test is
+              re-run on the next smaller universe (TOP3000 -> TOP1000); it must keep
+              70% of its Sharpe, so the signal isn't living only in small stocks.
+  4. CHECK    survivors get BRAIN's own Check Submission (prod-correlation, IS ladder
+              or 2-year Sharpe, sub-universe, weight). Rate-limited to 20 an hour.
+Every alpha that passes all of that is written to results/finalists.txt with its
+Power Pool description (Idea / Rationale for data / Rationale for operators).
+
+Speed: multi-simulation, 8 batches of up to 10 alphas at once. Exact duplicates are
+never simulated twice (results/sim_cache.json), and it stops before the daily
+simulation limit (X-Ratelimit-Remaining).
+
+Usage:
+    python3 brain_ideas.py --dry                  # show what would be simulated, no login
+    python3 brain_ideas.py                        # run every idea in ideas.py
+    python3 brain_ideas.py --ideas pead_surprise,analyst_consensus --max-sims 300
+"""
+import argparse
+import csv
+import getpass
+import hashlib
+import itertools
+import json
+import os
+import re
+import threading
+import time
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import datetime
+
+from brain_search import API, PLATFORM, Brain
+from ideas import IDEAS
+
+RESULTS = "results"
+CACHE_FILE = f"{RESULTS}/sim_cache.json"
+LOG_FILE = f"{RESULTS}/ideas_log.txt"
+CSV_FILE = f"{RESULTS}/ideas_all.csv"
+FINAL_FILE = f"{RESULTS}/finalists.txt"
+
+MULTI, BATCH = 8, 10            # consultant limit: 8 multi-simulations x 10 alphas
+PROBE_SHARPE = 1.0              # signal a probe needs before its idea is explored
+SHARPE_MIN, FITNESS_MIN = 1.58, 1.0   # consultant Delay-1 cutoffs
+ROBUST_RATIO = 0.7
+MAX_VARIANTS = 24
+CHECKS_PER_HOUR = 20
+QUOTA_FLOOR = 10                # stop sending when this few simulations are left today
+MAXTRADE_ON = {"ASI", "JPN", "HKG", "KOR", "TWN"}
+SMALLER = {"TOP3000": "TOP1000", "TOP2000": "TOP1000", "TOP1000": "TOP500", "TOP2500": "TOP1200"}
+NOT_COUNTED = {"ts_backfill", "group_backfill"}
+
+log_lock = threading.Lock()
+
+
+def log(msg=""):
+    print(msg, flush=True)
+    with log_lock, open(LOG_FILE, "a") as f:
+        f.write(msg + "\n")
+
+
+def count_ops(code):
+    """Operators as BRAIN counts them: calls + arithmetic signs; backfills are free."""
+    calls = [m for m in re.findall(r"\b([a-z_][a-z0-9_]*)\s*\(", code) if m not in NOT_COUNTED]
+    return len(calls) + len(re.findall(r"[-+*/<>?]", code))
+
+
+def description(idea):
+    return (f"Idea: {idea['idea']}\nRationale for data used: {idea['data']}\n"
+            f"Rationale for operators used: {idea['ops']}")
+
+
+def make(idea, fi, ei, d, grp, neut, decay, sign=1, universe=None, stage=1, parent=None):
+    fs = idea["fieldsets"][fi]
+    code = idea["exprs"][ei].format(**fs, d=d, G=grp)
+    if sign < 0:
+        code = f"-1 * ({code})"
+    return dict(idea=idea["name"], line=(idea["name"], fi, ei), fi=fi, ei=ei, d=d, grp=grp, neut=neut,
+                decay=decay, sign=sign, stage=stage, parent=parent, code=code,
+                region=idea["region"], universe=universe or idea["universe"],
+                fields=sorted(set(fs.values())))
+
+
+def payload(c):
+    s = {"instrumentType": "EQUITY", "region": c["region"], "universe": c["universe"], "delay": 1,
+         "decay": c["decay"], "neutralization": c["neut"], "truncation": 0.08, "pasteurization": "ON",
+         "unitHandling": "VERIFY", "nanHandling": "OFF", "language": "FASTEXPR", "visualization": False}
+    if c["region"] in MAXTRADE_ON:
+        s["maxTrade"] = "ON"
+    return {"type": "REGULAR", "settings": s, "regular": c["code"]}
+
+
+def key(c):
+    return hashlib.sha256(json.dumps(payload(c), sort_keys=True).encode()).hexdigest()
+
+
+class Engine:
+    def __init__(self, brain, ideas, max_sims):
+        os.makedirs(RESULTS, exist_ok=True)
+        self.brain, self.ideas, self.max_sims = brain, {i["name"]: i for i in ideas}, max_sims
+        self.cache = json.load(open(CACHE_FILE)) if os.path.exists(CACHE_FILE) else {}
+        self.queue, self.queued, self.bad_lines = deque(), set(), set()
+        self.check_wait, self.check_times, self.checked = deque(), deque(), set()
+        self.sent, self.remaining, self.finalists, self.best = 0, None, [], {}
+        self.single_gate = threading.Semaphore(3)
+
+    # ---------- queueing ----------
+    def enqueue(self, c):
+        k = key(c)
+        if c["line"] in self.bad_lines or c["line"][:2] in self.bad_lines or k in self.queued:
+            return
+        self.queued.add(k)
+        if k in self.cache:                     # simulated before: reuse, don't spend a simulation
+            self.handle(c, self.cache[k], cached=True)
+        else:
+            self.queue.append(c)
+
+    def probes(self):
+        for idea in self.ideas.values():
+            for fi, ei in itertools.product(range(len(idea["fieldsets"])), range(len(idea["exprs"]))):
+                self.enqueue(make(idea, fi, ei, idea["windows"][0], idea["groups"][0],
+                                  idea["neutral"][0], idea["decays"][0]))
+
+    def explore(self, c, sign):
+        idea = self.ideas[c["idea"]]
+        base = (c["d"], c["grp"], c["neut"], c["decay"])
+        combos = list(itertools.product(idea["windows"], idea["groups"], idea["neutral"], idea["decays"]))
+        combos.sort(key=lambda x: sum(a != b for a, b in zip(x, base)))   # one change at a time first
+        for d, grp, neut, decay in combos[:MAX_VARIANTS]:
+            if sign > 0 and (d, grp, neut, decay) == base:
+                continue
+            self.enqueue(make(idea, c["fi"], c["ei"], d, grp, neut, decay, sign=sign, stage=2))
+
+    # ---------- simulation ----------
+    def take_batch(self):
+        first = self.queue.popleft()
+        batch, rest = [first], deque()
+        while self.queue and len(batch) < BATCH:
+            c = self.queue.popleft()
+            (batch if c["region"] == first["region"] else rest).append(c)
+        self.queue.extendleft(reversed(rest))
+        return batch
+
+    def run_batch(self, batch):
+        b = self.brain
+        if len(batch) > 1 and b.multi_ok:
+            r = b.request("POST", f"{API}/simulations", json=[payload(c) for c in batch])
+            self.note_quota(r)
+            if "Location" in r.headers:
+                parent = b.wait(r.headers["Location"]).json()
+                kids = parent.get("children") or []
+                if kids:
+                    return [self.finish(b.wait(f"{API}/simulations/{k}").json()) for k in kids]
+                return [dict(error=parent.get("message") or parent.get("status") or "multi-sim failed")] * len(batch)
+            if r.status_code == 403:
+                b.multi_ok = False
+                log("Multi-simulation refused (403): running single simulations, 3 at a time.")
+        rows = []
+        for c in batch:
+            with self.single_gate:
+                r = b.request("POST", f"{API}/simulations", json=payload(c))
+                self.note_quota(r)
+                if "Location" not in r.headers:
+                    rows.append(dict(error=f"{r.status_code} {r.text[:200]}"))
+                    continue
+                rows.append(self.finish(b.wait(r.headers["Location"]).json()))
+        return rows
+
+    def note_quota(self, r):
+        left = r.headers.get("X-Ratelimit-Remaining") or r.headers.get("x-ratelimit-remaining")
+        if left is not None:
+            self.remaining = int(float(left))
+
+    def finish(self, result):
+        if "alpha" not in result:
+            return dict(error=result.get("message") or result.get("status") or str(result)[:200])
+        aid = result["alpha"]
+        a = self.brain.request("GET", f"{API}/alphas/{aid}").json()
+        st = a.get("is", {})
+        checks = {c.get("name"): c.get("result") for c in st.get("checks", [])}
+        pct = lambda v: round(100 * v, 2) if v is not None else None
+        return dict(alpha_id=aid, sharpe=st.get("sharpe"), fitness=st.get("fitness"),
+                    turnover=pct(st.get("turnover")), returns=pct(st.get("returns")),
+                    fails=sorted(n for n, v in checks.items() if v == "FAIL"),
+                    pending=sorted(n for n, v in checks.items() if v == "PENDING"))
+
+    # ---------- results ----------
+    def handle(self, c, row, cached=False):
+        tag = "cached " if cached else ""
+        if row.get("error"):
+            err = " ".join(str(row["error"]).split())[:120]
+            if re.search(r"unknown variable|data field", err, re.I):
+                self.bad_lines.add(c["line"][:2])          # field missing: skip that field set
+                err += "  -> this field set is skipped"
+            elif re.search(r"unknown|invalid|not found|inaccessible", err, re.I):
+                self.bad_lines.add(c["line"])
+                err += "  -> this implementation is skipped"
+            log(f"  ERROR {c['idea']}: {err}")
+            return
+        s, f = row.get("sharpe") or 0, row.get("fitness") or 0
+        fails = row.get("fails") or []
+        stage = {1: "probe", 2: "explore", 3: "robust"}[c["stage"]]
+        log(f"  {tag}{stage:7} {c['idea']:18} sh {s:5.2f} fit {f:5.2f} to {row.get('turnover')}%  "
+            f"{c['universe']} {c['neut'][:6]} d{c['decay']}  {row['alpha_id']}"
+            + (f"  FAIL {' '.join(fails)}" if fails else ""))
+        if s > self.best.get(c["idea"], (-9,))[0]:    # code already carries any sign flip
+            self.best[c["idea"]] = (s, row["alpha_id"])
+
+        if c["stage"] == 1:
+            if s >= PROBE_SHARPE:
+                self.explore(c, 1)
+            elif s <= -PROBE_SHARPE:
+                log(f"    {c['idea']}: works in REVERSE (Sharpe {s}); exploring the flipped version - "
+                    "check the reversed story still makes economic sense before submitting.")
+                self.explore(c, -1)
+        if c["stage"] == 3:
+            p = c["parent"]
+            if s >= ROBUST_RATIO * p["row"]["sharpe"]:
+                self.check_wait.append(p)
+            else:
+                log(f"    not robust: {c['universe']} Sharpe {s} < {ROBUST_RATIO} x {p['row']['sharpe']} - dropped")
+            return
+        if s >= SHARPE_MIN and f >= FITNESS_MIN and not fails and row["alpha_id"] not in self.checked:
+            self.checked.add(row["alpha_id"])
+            entry = dict(c=c, row=row)
+            small = SMALLER.get(c["universe"])
+            if small:
+                idea = self.ideas[c["idea"]]
+                self.enqueue(make(idea, c["fi"], c["ei"], c["d"], c["grp"], c["neut"], c["decay"],
+                                  sign=c["sign"], universe=small, stage=3, parent=entry))
+            else:
+                self.check_wait.append(entry)
+        elif s >= 1.3 and fails:
+            log(f"    near miss ({' '.join(fails)}): see the Learn notes on that test")
+
+    def record_csv(self, c, row):
+        new = not os.path.exists(CSV_FILE)
+        with open(CSV_FILE, "a", newline="") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(["time", "idea", "stage", "alpha_id", "sharpe", "fitness", "turnover", "fails",
+                            "universe", "neutralization", "decay", "code"])
+            w.writerow([datetime.now().strftime("%Y-%m-%d %H:%M"), c["idea"], c["stage"], row.get("alpha_id"),
+                        row.get("sharpe"), row.get("fitness"), row.get("turnover"),
+                        " ".join(row.get("fails") or []) or row.get("error", ""), c["universe"], c["neut"],
+                        c["decay"], c["code"]])
+
+    def per_idea(self, name):
+        return sum(1 for f in self.finalists if f[0] == name)
+
+    def submission_check(self, entry):
+        checks = self.brain.check(entry["row"]["alpha_id"])
+        return entry, checks
+
+    def handle_check(self, entry, checks):
+        c, row = entry["c"], entry["row"]
+        if self.per_idea(c["idea"]) >= 3:
+            return          # 3 finalists of one idea is plenty: the rest are near-copies
+        fails = [x.get("name") for x in checks if x.get("result") in ("FAIL", "ERROR")]
+        vals = {x.get("name"): x.get("value") for x in checks}
+        corr = f"self-corr {vals.get('SELF_CORRELATION')}  prod-corr {vals.get('PROD_CORRELATION')}"
+        if not checks:
+            log(f"  CHECK {row['alpha_id']}: no answer from BRAIN - run Check Submission on the website")
+            return
+        if fails:
+            log(f"  CHECK {row['alpha_id']} {c['idea']}: FAILS {' '.join(fails)}  ({corr})")
+            return
+        idea = self.ideas[c["idea"]]
+        ops = count_ops(c["code"])
+        pp = row["sharpe"] >= 1.0 and ops <= 8 and len(c["fields"]) <= 3
+        desc = description(idea)
+        name = f"{c['idea']}_{row['alpha_id']}"
+        try:
+            self.brain.request("PATCH", f"{API}/alphas/{row['alpha_id']}",
+                               json={"name": name, "tags": [c["idea"], idea["category"]],
+                                     "regular": {"description": desc}})
+        except Exception:
+            pass
+        block = (f"=== PASSES ALL CONSULTANT TESTS | {c['idea']} ({idea['region']}-D1-{idea['category']}) ===\n"
+                 f"{PLATFORM}/alpha/{row['alpha_id']}\n"
+                 f"Sharpe {row['sharpe']}  fitness {row['fitness']}  turnover {row['turnover']}%  {corr}\n"
+                 f"Settings: {idea['region']} | D1 | {c['universe']} | {c['neut'].title()} | Decay {c['decay']} | "
+                 f"Truncation 0.08 | Pasteurization On | NaN Off\n{c['code']}\n"
+                 f"{ops} operators, {len(c['fields'])} fields"
+                 f"{' | Power Pool eligible (tag it PowerPoolSelected)' if pp else ''}\n"
+                 f"Description (paste into Properties if empty):\n{desc}\n")
+        self.finalists.append((c["idea"], row["sharpe"], block))
+        with open(FINAL_FILE, "a") as f:
+            f.write(block + "\n")
+        log("\n*** FINALIST ***\n" + block)
+
+    # ---------- main loop ----------
+    def run(self):
+        self.probes()
+        log(f"{len(self.queue)} probes queued from {len(self.ideas)} ideas "
+            f"(multi-simulation: {MULTI} x {BATCH}).")
+        sims = ThreadPoolExecutor(MULTI)
+        chk = ThreadPoolExecutor(2)
+        running, checking = {}, {}
+        try:
+            while True:
+                quota_ok = self.remaining is None or self.remaining > QUOTA_FLOOR
+                while self.queue and len(running) < MULTI and self.sent < self.max_sims and quota_ok:
+                    batch = self.take_batch()
+                    self.sent += len(batch)
+                    running[sims.submit(self.run_batch, batch)] = batch
+                now = time.time()
+                while self.check_times and now - self.check_times[0] > 3600:
+                    self.check_times.popleft()
+                # strongest first; drop ideas that already have 3 finalists (the rest are near-copies)
+                self.check_wait = deque(sorted((e for e in self.check_wait if self.per_idea(e["c"]["idea"]) < 3),
+                                               key=lambda e: -e["row"]["sharpe"]))
+                while self.check_wait and len(checking) < 2 and len(self.check_times) < CHECKS_PER_HOUR:
+                    self.check_times.append(now)
+                    checking[chk.submit(self.submission_check, self.check_wait.popleft())] = 1
+                if not running and not checking:
+                    if self.check_wait:
+                        log("  waiting for the hourly correlation-check allowance...")
+                        time.sleep(120)
+                        continue
+                    break
+                done, _ = wait(list(running) + list(checking), timeout=120, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    if fut in checking:
+                        checking.pop(fut)
+                        try:
+                            self.handle_check(*fut.result())
+                        except Exception as e:
+                            log(f"  CHECK ERROR {type(e).__name__}: {e}")
+                        continue
+                    batch = running.pop(fut)
+                    try:
+                        rows = fut.result()
+                    except Exception as e:
+                        rows = [dict(error=f"{type(e).__name__}: {e}")] * len(batch)
+                    for c, row in zip(batch, rows):
+                        if not row.get("error"):
+                            self.cache[key(c)] = row
+                        self.record_csv(c, row)
+                        self.handle(c, row)
+                    json.dump(self.cache, open(CACHE_FILE, "w"))
+                    if self.remaining is not None:
+                        log(f"  [{self.sent} sent this run | {self.remaining} simulations left today]")
+        except KeyboardInterrupt:
+            log("Stopped by Control+C.")
+        json.dump(self.cache, open(CACHE_FILE, "w"))
+        log("\n=== SUMMARY ===")
+        for name in self.ideas:
+            best = self.best.get(name)
+            log(f"  {name:18} best Sharpe {best[0]:.2f} ({best[1]})" if best else f"  {name:18} no result")
+        log(f"{len(self.finalists)} alphas passed every consultant test this run (see {FINAL_FILE}).")
+        best = {}
+        for name, sharpe, block in sorted(self.finalists, key=lambda f: -f[1]):
+            best.setdefault(name, block)
+        if best:
+            log("\n=== SUBMIT THESE (best version of each idea; the others are near-copies of them) ===\n")
+            for block in best.values():
+                log(block)
+        if not self.finalists:
+            log("None yet. Ideas with best Sharpe under 1.0 have no signal: replace them in ideas.py.\n"
+                "Ideas at 1.2-1.5: refine the IDEA (better field, peer group, event timing), not the parameters.")
+        log("Nothing was submitted. Open each finalist, click Check Submission, then submit.")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--ideas", help="comma-separated idea names to run (default: all)")
+    ap.add_argument("--max-sims", type=int, default=400, help="simulations to send this run (default 400)")
+    ap.add_argument("--dry", action="store_true", help="print the probes and exit, no login")
+    args = ap.parse_args()
+    os.makedirs(RESULTS, exist_ok=True)
+    chosen = [i for i in IDEAS if not args.ideas or i["name"] in args.ideas.split(",")]
+    if args.dry:
+        for idea in chosen:
+            print(f"\n{idea['name']} ({idea['region']}-D1-{idea['category']}): {idea['idea']}")
+            for fi, ei in itertools.product(range(len(idea["fieldsets"])), range(len(idea["exprs"]))):
+                c = make(idea, fi, ei, idea["windows"][0], idea["groups"][0], idea["neutral"][0], idea["decays"][0])
+                print(f"  probe: {c['code']}   [{count_ops(c['code'])} ops, {len(c['fields'])} fields]")
+            n = len(idea["windows"]) * len(idea["groups"]) * len(idea["neutral"]) * len(idea["decays"])
+            print(f"  up to {min(n, MAX_VARIANTS)} variations per implementation if the probe shows a signal")
+        return
+    email = os.environ.get("BRAIN_EMAIL") or input("BRAIN email: ")
+    password = os.environ.get("BRAIN_PASSWORD") or getpass.getpass("BRAIN password: ")
+    Engine(Brain(email, password), chosen, args.max_sims).run()
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()
