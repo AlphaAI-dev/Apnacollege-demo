@@ -33,7 +33,7 @@ IDEAS = [
         exprs=["group_rank(ts_backfill({X}, 5) / ts_backfill({Y}, 5), {G})",
                "group_rank(ts_mean(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {d}), {G})"],
         windows=[20, 60], groups=["subindustry", "industry"],
-        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP3000",
+        neutral=["SUBINDUSTRY", "INDUSTRY", "SLOW_AND_FAST"], decays=[4, 8], universe="TOP3000",
     ),
     dict(
         name="iv_premium_liquid", region="USA", category="option",
@@ -110,6 +110,57 @@ IDEAS = [
         exprs=["group_rank(ts_mean({X}, 5) / ts_mean({X}, {d}), {G})"],
         windows=[60, 120], groups=["industry", "subindustry"],
         neutral=["COUNTRY", "INDUSTRY"], decays=[6, 10], universe="MINVOL1M",
+    ),
+    # ---------- model data (the Power Pool tutorial points to these strong raw fields) ----------
+    dict(
+        name="model_improvement", region="USA", category="model",
+        idea="Companies whose model-estimated growth or analyst sentiment has improved over recent months are "
+             "re-rated upward by the market with a lag, because investors update slowly to gradual improvement.",
+        data="mdl110_growth is a model score of the company's growth profile; mdl110_analyst_sentiment summarises "
+             "analyst opinion. Both are pre-processed model outputs, so they need little cleaning.",
+        ops="ts_delta measures the improvement over the window; rank / group_rank make it cross-sectional "
+            "(group_rank keeps it within industry).",
+        fieldsets=[{"X": "mdl110_growth"}, {"X": "mdl110_analyst_sentiment"}],
+        exprs=["rank(ts_delta({X}, {d}))", "group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})"],
+        windows=[60, 120, 252], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY", "SLOW_AND_FAST"], decays=[0, 4], universe="TOP3000",
+    ),
+    # ---------- GLB (fewer alphas than USA = easier prod-correlation; country-neutral) ----------
+    dict(
+        name="glb_value_rank", region="GLB", category="model",
+        idea="Stocks that a valuation model ranks as cheap relative to their industry peers outperform as prices "
+             "converge to fundamental value; comparing within exchange x industry removes country effects.",
+        data="star_val_industry_rank is a model ranking of each stock's valuation within its industry.",
+        ops="quantile spreads the ranks evenly; group_normalize compares within exchange x industry groups "
+            "(group_cartesian_product builds them) so the bet is neither country nor industry.",
+        fieldsets=[{"X": "star_val_industry_rank"}],
+        exprs=["group_normalize(quantile({X}), {G})", "group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})"],
+        windows=[20, 60], groups=["group_cartesian_product(exchange, industry)", "group_cartesian_product(country, industry)"],
+        neutral=["INDUSTRY", "COUNTRY"], decays=[0, 4], universe="MINVOL1M",
+    ),
+    # ---------- EUR (industry-level neutralization works well in Europe) ----------
+    dict(
+        name="eur_low_vol", region="EUR", category="pv",
+        idea="Low-volatility anomaly in Europe: calm stocks earn better risk-adjusted returns than volatile ones, "
+             "because constrained investors overpay for volatile lottery-like stocks.",
+        data="returns is the daily stock return; its standard deviation over months measures volatility.",
+        ops="ts_std_dev measures volatility; the minus sign goes long calm stocks; group_rank within industry.",
+        fieldsets=[{"X": "returns"}],
+        exprs=["-group_rank(ts_std_dev({X}, {d}), {G})"],
+        windows=[60, 120, 252], groups=["industry", "sector"],
+        neutral=["INDUSTRY", "SLOW"], decays=[4, 8], universe="TOP2500",
+    ),
+    dict(
+        name="eur_reversal", region="EUR", category="pv",
+        idea="Short-term reversal in Europe: stocks that fell most over the last days bounce back as temporary "
+             "liquidity-driven selling pressure fades.",
+        data="returns is the daily stock return; its recent sum measures the short-term move.",
+        ops="ts_sum adds recent returns; minus sign bets on reversal; group_rank within industry; settings decay "
+            "slows trading.",
+        fieldsets=[{"X": "returns"}],
+        exprs=["-group_rank(ts_sum({X}, {d}), {G})"],
+        windows=[5, 20], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "REVERSION_AND_MOMENTUM"], decays=[6, 10], universe="TOP2500",
     ),
 ]
 
