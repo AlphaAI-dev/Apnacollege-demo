@@ -90,12 +90,12 @@ def make(idea, fi, ei, d, grp, neut, decay, sign=1, universe=None, stage=1, pare
         code = f"-1 * ({code})"
     return dict(idea=idea["name"], line=(idea["name"], fi, ei), fi=fi, ei=ei, d=d, grp=grp, neut=neut,
                 decay=decay, sign=sign, stage=stage, parent=parent, code=code,
-                region=idea["region"], universe=universe or idea["universe"],
+                region=idea["region"], delay=idea.get("delay", 1), universe=universe or idea["universe"],
                 fields=sorted(set(fs.values())))
 
 
 def payload(c):
-    s = {"instrumentType": "EQUITY", "region": c["region"], "universe": c["universe"], "delay": 1,
+    s = {"instrumentType": "EQUITY", "region": c["region"], "universe": c["universe"], "delay": c.get("delay", 1),
          "decay": c["decay"], "neutralization": c["neut"], "truncation": 0.08, "pasteurization": "ON",
          "unitHandling": "VERIFY", "nanHandling": "OFF", "language": "FASTEXPR", "visualization": False}
     if c["region"] in MAXTRADE_ON:
@@ -239,7 +239,8 @@ class Engine:
             else:
                 log(f"    not robust: {c['universe']} Sharpe {s} < {ROBUST_RATIO} x {p['row']['sharpe']} - dropped")
             return
-        reg_ok = s >= SHARPE_MIN and f >= FITNESS_MIN and not fails
+        d0 = c.get("delay", 1) == 0                       # Delay-0 cutoffs: Sharpe 2.69, fitness 1.5
+        reg_ok = s >= (2.69 if d0 else SHARPE_MIN) and f >= (1.5 if d0 else FITNESS_MIN) and not fails
         pp_ok = (s >= PP_SHARPE and not pp_blocking(fails) and count_ops(c["code"]) <= PP_OPS
                  and len(c["fields"]) <= PP_FIELDS and 1 < (row.get("turnover") or 0) < 70)
         wanted = (reg_ok and self.target != "powerpool") or (pp_ok and self.target != "regular")
@@ -303,10 +304,10 @@ class Engine:
             pass
         kind = ("REGULAR" + (" + POWER POOL" if pp else "")) if entry.get("kind") == "regular" else \
             "PURE POWER POOL (counts toward the Power Pool daily quota)"
-        block = (f"=== {kind} | {c['idea']} ({idea['region']}-D1-{idea['category']}) ===\n"
+        block = (f"=== {kind} | {c['idea']} ({idea['region']}-D{c['delay']}-{idea['category']}) ===\n"
                  f"{PLATFORM}/alpha/{row['alpha_id']}\n"
                  f"Sharpe {row['sharpe']}  fitness {row['fitness']}  turnover {row['turnover']}%  {corr}\n"
-                 f"Settings: {idea['region']} | D1 | {c['universe']} | {c['neut'].title()} | Decay {c['decay']} | "
+                 f"Settings: {idea['region']} | D{c['delay']} | {c['universe']} | {c['neut'].title()} | Decay {c['decay']} | "
                  f"Truncation 0.08 | Pasteurization On | NaN Off\n{c['code']}\n"
                  f"{ops} operators, {len(c['fields'])} fields"
                  f"{' | Power Pool eligible (tag it PowerPoolSelected)' if pp else ''}\n"
@@ -435,7 +436,7 @@ def main():
     chosen = [i for i in IDEAS if not args.ideas or i["name"] in args.ideas.split(",")]
     if args.dry:
         for idea in chosen:
-            print(f"\n{idea['name']} ({idea['region']}-D1-{idea['category']}): {idea['idea']}")
+            print(f"\n{idea['name']} ({idea['region']}-D{idea.get('delay', 1)}-{idea['category']}): {idea['idea']}")
             for fi, ei in itertools.product(range(len(idea["fieldsets"])), range(len(idea["exprs"]))):
                 c = make(idea, fi, ei, idea["windows"][0], idea["groups"][0], idea["neutral"][0], idea["decays"][0])
                 print(f"  probe: {c['code']}   [{count_ops(c['code'])} ops, {len(c['fields'])} fields]")
