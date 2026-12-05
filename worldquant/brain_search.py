@@ -193,7 +193,8 @@ class Brain:
         self.lock = threading.Lock()
         self.multi_ok = True  # set False once BRAIN says multi-simulation isn't allowed
         try:
-            self.session.cookies.update(json.load(open(SESSION_FILE)))
+            for c in json.load(open(SESSION_FILE)):
+                self.session.cookies.set(c["name"], c["value"], domain=c["domain"], path=c["path"])
         except Exception:
             pass
         if self.authenticated():
@@ -211,12 +212,14 @@ class Brain:
     def save_session(self):
         try:
             with open(SESSION_FILE, "w") as f:
-                json.dump(requests.utils.dict_from_cookiejar(self.session.cookies), f)
+                json.dump([dict(name=c.name, value=c.value, domain=c.domain, path=c.path)
+                           for c in self.session.cookies], f)
             os.chmod(SESSION_FILE, 0o600)
         except Exception:
             pass
 
     def login(self):
+        self.session.cookies.clear()          # an expired saved cookie would hide the new login
         r = self.session.post(f"{API}/authentication", json={"expiry": 14400})
         body = r.json() if r.content else {}
         if "user" in body:
@@ -232,8 +235,8 @@ class Brain:
         for _ in range(5):
             input(f"1. Open this link in your browser and finish the check:\n   {url}\n"
                   "2. When the page says it's done, come back here and press Enter... ")
-            self.session.post(url)
-            if self.authenticated():
+            p = self.session.post(url)
+            if p.status_code in (200, 201) or self.authenticated():
                 self.save_session()
                 print("Logged in to BRAIN. The login is saved, so the next runs won't ask again "
                       "until BRAIN's session expires (a few hours).")
