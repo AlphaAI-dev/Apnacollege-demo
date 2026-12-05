@@ -70,6 +70,7 @@ SHARPE_MIN, FITNESS_MIN = 1.58, 1.0   # consultant Delay-1 cutoffs
 ROBUST_RATIO = 0.7
 MAX_VARIANTS = 24
 CHECKS_PER_HOUR = 20
+DAILY_QUOTA = 4                 # BRAIN: "Alpha submissions ... below quota of 4" per day
 QUOTA_FLOOR = 10                # stop sending when this few simulations are left today
 MAXTRADE_ON = {"ASI", "JPN", "HKG", "KOR", "TWN"}
 SMALLER = {"TOP3000": "TOP1000", "TOP2000": "TOP1000", "TOP1000": "TOP500", "TOP2500": "TOP1200"}
@@ -340,7 +341,8 @@ class Engine:
                  f"{ops} operators, {len(c['fields'])} fields"
                  f"{' | Power Pool eligible (tag it PowerPoolSelected)' if pp else ''}\n"
                  f"Description: {'already saved on the alpha' if saved else 'NOT saved - paste it into Properties > Description'}:\n{desc}\n")
-        self.finalists.append((c["idea"], row["sharpe"], block))
+        pyramid = f"{idea['region']}-D{c.get('delay', 1)}-{idea['category']}"
+        self.finalists.append((c["idea"], row["sharpe"], block, pyramid))
         with open(FINAL_FILE, "a") as f:
             f.write(block + "\n")
         log("\n*** FINALIST ***\n" + block)
@@ -406,13 +408,25 @@ class Engine:
             best = self.best.get(name)
             log(f"  {name:18} best Sharpe {best[0]:.2f} ({best[1]})" if best else f"  {name:18} no result")
         log(f"{len(self.finalists)} alphas passed every consultant test this run (see {FINAL_FILE}).")
+        # Today's picks: best version of each idea, strongest first, one per pyramid before doubling up,
+        # at most DAILY_QUOTA (BRAIN allows 4 alpha submissions a day). Sharpe under 1.2 only as a last resort.
         best = {}
-        for name, sharpe, block in sorted(self.finalists, key=lambda f: -f[1]):
-            best.setdefault(name, block)
-        if best:
-            log("\n=== SUBMIT THESE (best version of each idea; the others are near-copies of them) ===\n")
-            for block in best.values():
-                log(block)
+        for f in sorted(self.finalists, key=lambda f: -f[1]):
+            best.setdefault(f[0], f)
+        ranked = sorted(best.values(), key=lambda f: (f[1] < 1.2, -f[1]))
+        picks, seen = [], set()
+        for f in ranked:
+            if f[3] not in seen and len(picks) < DAILY_QUOTA:
+                picks.append(f)
+                seen.add(f[3])
+        for f in ranked:
+            if f not in picks and len(picks) < DAILY_QUOTA:
+                picks.append(f)
+        if picks:
+            log(f"\n=== SUBMIT THESE {len(picks)} (daily quota {DAILY_QUOTA}; one per pyramid first; "
+                "Sharpe under 1.2 marked WEAK) ===\n")
+            for name, sharpe, block, pyramid in picks:
+                log(f"[{pyramid}]{'  WEAK - submit only if nothing better' if sharpe < 1.2 else ''}\n{block}")
         if not self.finalists:
             log("None yet. Ideas with best Sharpe under 1.0 have no signal: replace them in ideas.py.\n"
                 "Ideas at 1.2-1.5: refine the IDEA (better field, peer group, event timing), not the parameters.")
