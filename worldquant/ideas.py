@@ -75,6 +75,42 @@ IDEAS = [
         windows=[20, 60], groups=["subindustry", "industry"],
         neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP3000",
     ),
+    # ---------- ASI (Power Pool thematic is ASI; Max Trade is switched on automatically) ----------
+    dict(
+        name="asi_reversal", region="ASI", category="pv",
+        idea="Short-term reversal: in Asian markets, dominated by retail flows, stocks that fell most over the "
+             "last days tend to bounce back as temporary selling pressure fades (Jegadeesh 1990).",
+        data="returns is the daily stock return; its recent sum measures the short-term price move.",
+        ops="ts_sum adds the recent returns; the minus sign bets on reversal; group_rank compares within "
+            "industry so the bet is not on whole sectors moving; decay in settings slows trading.",
+        fieldsets=[{"X": "returns"}],
+        exprs=["-group_rank(ts_sum({X}, {d}), {G})"],
+        windows=[5, 20], groups=["industry", "subindustry"],
+        neutral=["COUNTRY", "INDUSTRY"], decays=[6, 10], universe="MINVOL1M",
+    ),
+    dict(
+        name="asi_low_vol", region="ASI", category="pv",
+        idea="Low-volatility anomaly: calm stocks earn better risk-adjusted returns than volatile ones because "
+             "constrained investors overpay for lottery-like volatile stocks (Baker, Bradley & Wurgler 2011).",
+        data="returns is the daily stock return; its standard deviation over months measures volatility.",
+        ops="ts_std_dev measures volatility; the minus sign goes long the calm stocks; group_rank compares "
+            "within industry.",
+        fieldsets=[{"X": "returns"}],
+        exprs=["-group_rank(ts_std_dev({X}, {d}), {G})"],
+        windows=[60, 120, 252], groups=["industry", "sector"],
+        neutral=["COUNTRY", "INDUSTRY"], decays=[4, 8], universe="MINVOL1M",
+    ),
+    dict(
+        name="asi_volume_attention", region="ASI", category="pv",
+        idea="High-volume return premium: an unusual rise in trading volume draws investor attention and buying, "
+             "and the stock tends to outperform afterwards (Gervais, Kaniel & Mingelgrin 2001).",
+        data="volume is shares traded per day; recent volume over its longer average measures unusual activity.",
+        ops="ts_mean averages volume over two horizons; the ratio is the volume shock; group_rank within industry.",
+        fieldsets=[{"X": "volume"}],
+        exprs=["group_rank(ts_mean({X}, 5) / ts_mean({X}, {d}), {G})"],
+        windows=[60, 120], groups=["industry", "subindustry"],
+        neutral=["COUNTRY", "INDUSTRY"], decays=[6, 10], universe="MINVOL1M",
+    ),
 ]
 
 # Tested and showed no signal (best Sharpe under 0.5 on 2026-12-03). Kept for the record;

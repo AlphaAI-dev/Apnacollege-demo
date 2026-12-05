@@ -48,6 +48,12 @@ FINAL_FILE = f"{RESULTS}/finalists.txt"
 
 MULTI, BATCH = 8, 10            # consultant limit: 8 multi-simulations x 10 alphas
 PROBE_SHARPE = 1.0              # signal a probe needs before its idea is explored
+PP_SHARPE, PP_OPS, PP_FIELDS = 1.0, 8, 3   # Power Pool: Sharpe >= 1.0, <= 8 operators, <= 3 fields
+
+
+def pp_blocking(fails):
+    """Failed tests that also block a Power Pool alpha (Sharpe/fitness/ladder cutoffs don't apply to it)."""
+    return [x for x in fails if "SUB_UNIVERSE" in x or not re.search(r"SHARPE|FITNESS|LADDER", x)]
 SHARPE_MIN, FITNESS_MIN = 1.58, 1.0   # consultant Delay-1 cutoffs
 ROBUST_RATIO = 0.7
 MAX_VARIANTS = 24
@@ -102,8 +108,9 @@ def key(c):
 
 
 class Engine:
-    def __init__(self, brain, ideas, max_sims):
+    def __init__(self, brain, ideas, max_sims, target="both"):
         os.makedirs(RESULTS, exist_ok=True)
+        self.target = target
         self.brain, self.ideas, self.max_sims = brain, {i["name"]: i for i in ideas}, max_sims
         self.cache = json.load(open(CACHE_FILE)) if os.path.exists(CACHE_FILE) else {}
         self.queue, self.queued, self.bad_lines = deque(), set(), set()
@@ -182,8 +189,13 @@ class Engine:
         if "alpha" not in result:
             return dict(error=result.get("message") or result.get("status") or str(result)[:200])
         aid = result["alpha"]
-        a = self.brain.request("GET", f"{API}/alphas/{aid}").json()
-        st = a.get("is", {})
+        for _ in range(6):     # test results can lag the simulation by a few seconds
+            a = self.brain.request("GET", f"{API}/alphas/{aid}").json()
+            st = a.get("is", {})
+            if not any(c.get("result") == "PENDING" and "CORRELATION" not in (c.get("name") or "")
+                       for c in st.get("checks", [])):
+                break
+            time.sleep(5)
         checks = {c.get("name"): c.get("result") for c in st.get("checks", [])}
         pct = lambda v: round(100 * v, 2) if v is not None else None
         return dict(alpha_id=aid, sharpe=st.get("sharpe"), fitness=st.get("fitness"),
@@ -227,9 +239,13 @@ class Engine:
             else:
                 log(f"    not robust: {c['universe']} Sharpe {s} < {ROBUST_RATIO} x {p['row']['sharpe']} - dropped")
             return
-        if s >= SHARPE_MIN and f >= FITNESS_MIN and not fails and row["alpha_id"] not in self.checked:
+        reg_ok = s >= SHARPE_MIN and f >= FITNESS_MIN and not fails
+        pp_ok = (s >= PP_SHARPE and not pp_blocking(fails) and count_ops(c["code"]) <= PP_OPS
+                 and len(c["fields"]) <= PP_FIELDS and 1 < (row.get("turnover") or 0) < 70)
+        wanted = (reg_ok and self.target != "powerpool") or (pp_ok and self.target != "regular")
+        if wanted and row["alpha_id"] not in self.checked:
             self.checked.add(row["alpha_id"])
-            entry = dict(c=c, row=row)
+            entry = dict(c=c, row=row, kind="regular" if reg_ok else "powerpool")
             small = SMALLER.get(c["universe"])
             if small:
                 idea = self.ideas[c["idea"]]
@@ -237,7 +253,7 @@ class Engine:
                                   sign=c["sign"], universe=small, stage=3, parent=entry))
             else:
                 self.check_wait.append(entry)
-        elif s >= 1.3 and fails:
+        elif s >= 1.0 and fails and not wanted:
             log(f"    near miss ({' '.join(fails)}): see the Learn notes on that test")
 
     def record_csv(self, c, row):
@@ -264,8 +280,10 @@ class Engine:
         if self.per_idea(c["idea"]) >= 3:
             return          # 3 finalists of one idea is plenty: the rest are near-copies
         fails = [x.get("name") for x in checks if x.get("result") in ("FAIL", "ERROR")]
-        vals = {x.get("name"): x.get("value") for x in checks}
-        corr = f"self-corr {vals.get('SELF_CORRELATION')}  prod-corr {vals.get('PROD_CORRELATION')}"
+        if entry.get("kind") == "powerpool":
+            fails = pp_blocking(fails)
+        corr = "  ".join(f"{x.get('name')}={x.get('value')}" for x in checks
+                         if "CORRELATION" in (x.get("name") or ""))
         if not checks:
             log(f"  CHECK {row['alpha_id']}: no answer from BRAIN - run Check Submission on the website")
             return
@@ -274,7 +292,7 @@ class Engine:
             return
         idea = self.ideas[c["idea"]]
         ops = count_ops(c["code"])
-        pp = row["sharpe"] >= 1.0 and ops <= 8 and len(c["fields"]) <= 3
+        pp = row["sharpe"] >= PP_SHARPE and ops <= PP_OPS and len(c["fields"]) <= PP_FIELDS
         desc = description(idea)
         name = f"{c['idea']}_{row['alpha_id']}"
         try:
@@ -283,7 +301,9 @@ class Engine:
                                      "regular": {"description": desc}})
         except Exception:
             pass
-        block = (f"=== PASSES ALL CONSULTANT TESTS | {c['idea']} ({idea['region']}-D1-{idea['category']}) ===\n"
+        kind = ("REGULAR" + (" + POWER POOL" if pp else "")) if entry.get("kind") == "regular" else \
+            "PURE POWER POOL (counts toward the Power Pool daily quota)"
+        block = (f"=== {kind} | {c['idea']} ({idea['region']}-D1-{idea['category']}) ===\n"
                  f"{PLATFORM}/alpha/{row['alpha_id']}\n"
                  f"Sharpe {row['sharpe']}  fitness {row['fitness']}  turnover {row['turnover']}%  {corr}\n"
                  f"Settings: {idea['region']} | D1 | {c['universe']} | {c['neut'].title()} | Decay {c['decay']} | "
@@ -406,6 +426,8 @@ def main():
     ap.add_argument("--ideas", help="comma-separated idea names to run (default: all)")
     ap.add_argument("--max-sims", type=int, default=400, help="simulations to send this run (default 400)")
     ap.add_argument("--dry", action="store_true", help="print the probes and exit, no login")
+    ap.add_argument("--target", choices=["both", "regular", "powerpool"], default="both",
+                    help="which alphas to look for (default both)")
     ap.add_argument("--datasets", metavar="REGION", help="list datasets (category, alphas, value score) and exit")
     ap.add_argument("--fields", metavar="DATASET", help="list a dataset's fields with descriptions and exit")
     args = ap.parse_args()
@@ -424,7 +446,7 @@ def main():
     if args.datasets or args.fields:
         explore_data(Brain(email, password), args.datasets or "USA", args.fields)
         os._exit(0)
-    Engine(Brain(email, password), chosen, args.max_sims).run()
+    Engine(Brain(email, password), chosen, args.max_sims, args.target).run()
     os._exit(0)
 
 
