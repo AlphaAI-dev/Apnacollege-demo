@@ -44,6 +44,7 @@ RESULTS = "results"
 CACHE_FILE = f"{RESULTS}/sim_cache.json"
 LOG_FILE = f"{RESULTS}/ideas_log.txt"
 CSV_FILE = f"{RESULTS}/ideas_all.csv"
+CHECKS_FILE = f"{RESULTS}/checks.json"   # Check Submission answers, so no alpha is checked twice
 FINAL_FILE = f"{RESULTS}/finalists.txt"
 
 MULTI, BATCH = 8, 10            # consultant limit: 8 multi-simulations x 10 alphas
@@ -53,7 +54,18 @@ PP_SHARPE, PP_OPS, PP_FIELDS = 1.0, 8, 3   # Power Pool: Sharpe >= 1.0, <= 8 ope
 
 def pp_blocking(fails):
     """Failed tests that also block a Power Pool alpha (Sharpe/fitness/ladder cutoffs don't apply to it)."""
-    return [x for x in fails if "SUB_UNIVERSE" in x or not re.search(r"SHARPE|FITNESS|LADDER", x)]
+    # Power Pool ignores: Sharpe/fitness/ladder cutoffs, ASI-Japan test, and correlation with alphas OUTSIDE
+    # the Power Pool (SELF_ / PROD_CORRELATION). It still needs sub-universe, robust-universe, turnover,
+    # weight and POWER_POOL_CORRELATION.
+    out = []
+    for x in fails:
+        if "SUB_UNIVERSE" in x or "ROBUST_UNIVERSE" in x:
+            out.append(x)
+        elif x in ("SELF_CORRELATION", "PROD_CORRELATION") or re.search(r"SHARPE|FITNESS|LADDER", x):
+            continue
+        else:
+            out.append(x)
+    return out
 SHARPE_MIN, FITNESS_MIN = 1.58, 1.0   # consultant Delay-1 cutoffs
 ROBUST_RATIO = 0.7
 MAX_VARIANTS = 24
@@ -116,6 +128,8 @@ class Engine:
         self.queue, self.queued, self.bad_lines = deque(), set(), set()
         self.check_wait, self.check_times, self.checked = deque(), deque(), set()
         self.sent, self.remaining, self.finalists, self.best = 0, None, [], {}
+        self.check_done = json.load(open(CHECKS_FILE)) if os.path.exists(CHECKS_FILE) else {}
+        self.check_fails = {}
         self.single_gate = threading.Semaphore(3)
 
     # ---------- queueing ----------
@@ -235,7 +249,7 @@ class Engine:
         if c["stage"] == 3:
             p = c["parent"]
             if s >= ROBUST_RATIO * p["row"]["sharpe"]:
-                self.check_wait.append(p)
+                self.queue_check(p)
             else:
                 log(f"    not robust: {c['universe']} Sharpe {s} < {ROBUST_RATIO} x {p['row']['sharpe']} - dropped")
             return
@@ -253,7 +267,7 @@ class Engine:
                 self.enqueue(make(idea, c["fi"], c["ei"], c["d"], c["grp"], c["neut"], c["decay"],
                                   sign=c["sign"], universe=small, stage=3, parent=entry))
             else:
-                self.check_wait.append(entry)
+                self.queue_check(entry)
         elif s >= 1.0 and fails and not wanted:
             log(f"    near miss ({' '.join(fails)}): see the Learn notes on that test")
 
@@ -272,6 +286,13 @@ class Engine:
     def per_idea(self, name):
         return sum(1 for f in self.finalists if f[0] == name)
 
+    def queue_check(self, entry):
+        stored = self.check_done.get(entry["row"]["alpha_id"])
+        if stored is not None:                  # checked on an earlier run: reuse the answer
+            self.handle_check(entry, stored)
+        else:
+            self.check_wait.append(entry)
+
     def submission_check(self, entry):
         checks = self.brain.check(entry["row"]["alpha_id"])
         return entry, checks
@@ -280,9 +301,14 @@ class Engine:
         c, row = entry["c"], entry["row"]
         if self.per_idea(c["idea"]) >= 3:
             return          # 3 finalists of one idea is plenty: the rest are near-copies
+        if checks:
+            self.check_done[row["alpha_id"]] = checks
+            json.dump(self.check_done, open(CHECKS_FILE, "w"))
         fails = [x.get("name") for x in checks if x.get("result") in ("FAIL", "ERROR")]
         if entry.get("kind") == "powerpool":
             fails = pp_blocking(fails)
+        if fails:
+            self.check_fails[c["idea"]] = self.check_fails.get(c["idea"], 0) + 1
         corr = "  ".join(f"{x.get('name')}={x.get('value')}" for x in checks
                          if "CORRELATION" in (x.get("name") or ""))
         if not checks:
@@ -300,8 +326,10 @@ class Engine:
             self.brain.request("PATCH", f"{API}/alphas/{row['alpha_id']}",
                                json={"name": name, "tags": [c["idea"], idea["category"]],
                                      "regular": {"description": desc}})
+            got = self.brain.request("GET", f"{API}/alphas/{row['alpha_id']}").json()
+            saved = bool(((got.get("regular") or {}).get("description") or "").strip())
         except Exception:
-            pass
+            saved = False
         kind = ("REGULAR" + (" + POWER POOL" if pp else "")) if entry.get("kind") == "regular" else \
             "PURE POWER POOL (counts toward the Power Pool daily quota)"
         block = (f"=== {kind} | {c['idea']} ({idea['region']}-D{c['delay']}-{idea['category']}) ===\n"
@@ -311,7 +339,7 @@ class Engine:
                  f"Truncation 0.08 | Pasteurization On | NaN Off\n{c['code']}\n"
                  f"{ops} operators, {len(c['fields'])} fields"
                  f"{' | Power Pool eligible (tag it PowerPoolSelected)' if pp else ''}\n"
-                 f"Description (paste into Properties if empty):\n{desc}\n")
+                 f"Description: {'already saved on the alpha' if saved else 'NOT saved - paste it into Properties > Description'}:\n{desc}\n")
         self.finalists.append((c["idea"], row["sharpe"], block))
         with open(FINAL_FILE, "a") as f:
             f.write(block + "\n")
@@ -336,7 +364,8 @@ class Engine:
                 while self.check_times and now - self.check_times[0] > 3600:
                     self.check_times.popleft()
                 # strongest first; drop ideas that already have 3 finalists (the rest are near-copies)
-                self.check_wait = deque(sorted((e for e in self.check_wait if self.per_idea(e["c"]["idea"]) < 3),
+                self.check_wait = deque(sorted((e for e in self.check_wait if self.per_idea(e["c"]["idea"]) < 3
+                                                and self.check_fails.get(e["c"]["idea"], 0) < 5),
                                                key=lambda e: -e["row"]["sharpe"]))
                 while self.check_wait and len(checking) < 2 and len(self.check_times) < CHECKS_PER_HOUR:
                     self.check_times.append(now)

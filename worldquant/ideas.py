@@ -63,6 +63,21 @@ IDEAS = [
         neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP3000",
     ),
     dict(
+        name="call_put_liquid", region="USA", category="option",
+        idea="Call-minus-put implied volatility spread (Cremers & Weinbaum 2010) on liquid stocks: on TOP3000 it "
+             "reached Sharpe 2.0-2.5 but the profit sat in small caps (sub-universe fail); in TOP1000/TOP500 the "
+             "option market is deep and informed, so the signal should hold in large stocks.",
+        data="implied_volatility_call_X and implied_volatility_put_X for the same stock and horizon; their "
+             "difference reveals one-sided demand from informed option traders.",
+        ops="ts_backfill fills gaps; the difference is the spread; ts_mean smooths daily noise and lowers "
+            "turnover; group_rank compares within peers.",
+        fieldsets=[{"X": "implied_volatility_call_120", "Y": "implied_volatility_put_120"},
+                   {"X": "implied_volatility_call_30", "Y": "implied_volatility_put_30"}],
+        exprs=["group_rank(ts_mean(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {d}), {G})"],
+        windows=[5, 20], groups=["subindustry", "industry"],
+        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP1000",
+    ),
+    dict(
         name="iv_innovation", region="USA", category="option",
         idea="A rise in call implied volatility signals buying pressure from optimistic informed traders and a rise "
              "in put implied volatility signals pessimism; stocks whose call IV rose more than put IV outperform "
