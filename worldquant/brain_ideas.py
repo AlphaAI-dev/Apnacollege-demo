@@ -54,12 +54,12 @@ PP_SHARPE, PP_OPS, PP_FIELDS = 1.0, 8, 3   # Power Pool: Sharpe >= 1.0, <= 8 ope
 
 def pp_blocking(fails):
     """Failed tests that also block a Power Pool alpha (Sharpe/fitness/ladder cutoffs don't apply to it)."""
-    # Power Pool ignores: Sharpe/fitness/ladder cutoffs, ASI-Japan test, and correlation with alphas OUTSIDE
+    # Power Pool ignores: Sharpe/fitness/ladder cutoffs and correlation with alphas OUTSIDE
     # the Power Pool (SELF_ / PROD_CORRELATION). It still needs sub-universe, robust-universe, turnover,
     # weight and POWER_POOL_CORRELATION.
     out = []
     for x in fails:
-        if "SUB_UNIVERSE" in x or "ROBUST_UNIVERSE" in x:
+        if "SUB_UNIVERSE" in x or "ROBUST_UNIVERSE" in x or "JPN" in x:   # ASI: Japan robustness applies too
             out.append(x)
         elif x in ("SELF_CORRELATION", "PROD_CORRELATION") or re.search(r"SHARPE|FITNESS|LADDER", x):
             continue
