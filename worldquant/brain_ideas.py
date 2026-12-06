@@ -223,6 +223,10 @@ class Engine:
         tag = "cached " if cached else ""
         if row.get("error"):
             err = " ".join(str(row["error"]).split())[:120]
+            if err == "CANCELLED" and not c.get("retried"):
+                self.queued.discard(key(c))     # cancelled because a batch-mate failed: try again
+                self.enqueue(dict(c, retried=True))
+                return
             if re.search(r"unknown variable|data field", err, re.I):
                 self.bad_lines.add(c["line"][:2])          # field missing: skip that field set
                 err += "  -> this field set is skipped"
@@ -289,7 +293,8 @@ class Engine:
 
     def queue_check(self, entry):
         stored = self.check_done.get(entry["row"]["alpha_id"])
-        if stored is not None:                  # checked on an earlier run: reuse the answer
+        stale = stored is not None and not any(x.get("result") in ("FAIL", "ERROR") for x in stored)
+        if stored is not None and not stale:    # failed on an earlier run: still fails, reuse the answer
             self.handle_check(entry, stored)
         else:
             self.check_wait.append(entry)
@@ -308,6 +313,11 @@ class Engine:
         fails = [x.get("name") for x in checks if x.get("result") in ("FAIL", "ERROR")]
         if entry.get("kind") == "powerpool":
             fails = pp_blocking(fails)
+            for x in checks:     # a copy of a Power Pool alpha you already submitted
+                v = x.get("value")
+                if x.get("name") == "POWER_POOL_CORRELATION" and isinstance(v, (int, float)) and v > 0.5 \
+                        and "POWER_POOL_CORRELATION" not in fails:
+                    fails.append("POWER_POOL_CORRELATION")
         if fails:
             self.check_fails[c["idea"]] = self.check_fails.get(c["idea"], 0) + 1
         corr = "  ".join(f"{x.get('name')}={x.get('value')}" for x in checks
