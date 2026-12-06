@@ -377,7 +377,13 @@ class Engine:
                  f"{' | Power Pool eligible (tag it PowerPoolSelected)' if pp else ''}\n"
                  f"Description: {'already saved on the alpha' if saved else 'NOT saved - paste it into Properties > Description'}:\n{desc}\n")
         pyramid = f"{idea['region']}-D{c.get('delay', 1)}-{idea['category']}"
-        self.finalists.append((c["idea"], row["sharpe"], block, pyramid))
+        # Uniqueness drives the value factor (pay): fetch prod-correlation for the ranking.
+        try:
+            prod = self.brain.wait(f"{API}/alphas/{row['alpha_id']}/correlations/prod").json().get("max")
+        except Exception:
+            prod = None
+        block += f"Prod-correlation (uniqueness; lower = higher value factor): {prod}\n"
+        self.finalists.append((c["idea"], row["sharpe"], block, pyramid, prod))
         with open(FINAL_FILE, "a") as f:
             f.write(block + "\n")
         log("\n*** FINALIST ***\n" + block)
@@ -448,7 +454,8 @@ class Engine:
         best = {}
         for f in sorted(self.finalists, key=lambda f: -f[1]):
             best.setdefault(f[0], f)
-        ranked = sorted(best.values(), key=lambda f: (f[1] < 1.2, -f[1]))
+        # strong first, then unique (prod-corr under 0.7 beats crowded), then Sharpe
+        ranked = sorted(best.values(), key=lambda f: (f[1] < 1.2, (f[4] if f[4] is not None else 0.7) >= 0.7, -f[1]))
         picks, seen = [], set()
         for f in ranked:
             if f[3] not in seen and len(picks) < DAILY_QUOTA:
@@ -460,7 +467,7 @@ class Engine:
         if picks:
             log(f"\n=== SUBMIT THESE {len(picks)} (daily quota {DAILY_QUOTA}; one per pyramid first; "
                 "Sharpe under 1.2 marked WEAK) ===\n")
-            for name, sharpe, block, pyramid in picks:
+            for name, sharpe, block, pyramid, _ in picks:
                 log(f"[{pyramid}]{'  WEAK - submit only if nothing better' if sharpe < 1.2 else ''}\n{block}")
         if not self.finalists:
             log("None yet. Ideas with best Sharpe under 1.0 have no signal: replace them in ideas.py.\n"
