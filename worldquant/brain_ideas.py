@@ -144,8 +144,30 @@ class Engine:
         else:
             self.queue.append(c)
 
+    def resolve_dataset(self, idea):
+        """Dataset ideas: read the dataset's fields (MATRIX type, decent coverage) from the Data API."""
+        params = {"dataset.id": idea["dataset"], "region": idea["region"], "delay": idea.get("delay", 1),
+                  "universe": idea["universe"], "instrumentType": "EQUITY", "limit": 50, "offset": 0}
+        rows = []
+        while True:
+            r = self.brain.request("GET", f"{API}/data-fields", params=params)
+            page = r.json().get("results", []) if r.ok else []
+            rows += page
+            if len(page) < 50:
+                break
+            params["offset"] += 50
+        rows = [f for f in rows if f.get("type") == "MATRIX" and (f.get("coverage") or 0) >= 0.3]
+        rows.sort(key=lambda f: -(f.get("coverage") or 0))
+        rows = rows[:idea.get("max_fields", 10)]
+        idea["fieldsets"] = [{"X": f["id"]} for f in rows]
+        idea["field_desc"] = {f["id"]: (f.get("description") or "").strip() for f in rows}
+        log(f"  {idea['name']}: {len(rows)} usable fields in {idea['dataset']}"
+            + ("" if rows else " - none (vector-only, low coverage, or no access): skipped"))
+
     def probes(self):
         for idea in self.ideas.values():
+            if idea.get("dataset"):
+                self.resolve_dataset(idea)
             for fi, ei in itertools.product(range(len(idea["fieldsets"])), range(len(idea["exprs"]))):
                 self.enqueue(make(idea, fi, ei, idea["windows"][0], idea["groups"][0],
                                   idea["neutral"][0], idea["decays"][0]))
@@ -332,6 +354,9 @@ class Engine:
         ops = count_ops(c["code"])
         pp = row["sharpe"] >= PP_SHARPE and ops <= PP_OPS and len(c["fields"]) <= PP_FIELDS
         desc = description(idea)
+        fdesc = "; ".join(f"{f}: {idea['field_desc'][f]}" for f in c["fields"] if idea.get("field_desc", {}).get(f))
+        if fdesc:
+            desc = desc.replace("\nRationale for operators used:", f" Field used - {fdesc[:300]}\nRationale for operators used:")
         name = f"{c['idea']}_{row['alpha_id']}"
         try:
             self.brain.request("PATCH", f"{API}/alphas/{row['alpha_id']}",
@@ -489,6 +514,10 @@ def main():
     chosen = [i for i in IDEAS if not args.ideas or i["name"] in args.ideas.split(",")]
     if args.dry:
         for idea in chosen:
+            if idea.get("dataset"):
+                print(f"\n{idea['name']} ({idea['region']}-D1-{idea['category']}): dataset {idea['dataset']} - "
+                      f"fields are read from BRAIN at run time\n  template: {idea['exprs']}")
+                continue
             print(f"\n{idea['name']} ({idea['region']}-D{idea.get('delay', 1)}-{idea['category']}): {idea['idea']}")
             for fi, ei in itertools.product(range(len(idea["fieldsets"])), range(len(idea["exprs"]))):
                 c = make(idea, fi, ei, idea["windows"][0], idea["groups"][0], idea["neutral"][0], idea["decays"][0])

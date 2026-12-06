@@ -127,32 +127,7 @@ IDEAS = [
         neutral=["COUNTRY", "INDUSTRY"], decays=[6, 10], universe="MINVOL1M",
     ),
     # ---------- model data (the Power Pool tutorial points to these strong raw fields) ----------
-    dict(
-        name="model_improvement", region="USA", category="model",
-        idea="Companies whose model-estimated growth or analyst sentiment has improved over recent months are "
-             "re-rated upward by the market with a lag, because investors update slowly to gradual improvement.",
-        data="mdl110_growth is a model score of the company's growth profile; mdl110_analyst_sentiment summarises "
-             "analyst opinion. Both are pre-processed model outputs, so they need little cleaning.",
-        ops="ts_delta measures the improvement over the window; rank / group_rank make it cross-sectional "
-            "(group_rank keeps it within industry).",
-        fieldsets=[{"X": "mdl110_growth"}, {"X": "mdl110_analyst_sentiment"}],
-        exprs=["rank(ts_delta({X}, {d}))", "group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})"],
-        windows=[60, 120, 252], groups=["industry", "subindustry"],
-        neutral=["INDUSTRY", "SUBINDUSTRY", "SLOW_AND_FAST"], decays=[0, 4], universe="TOP3000",
-    ),
     # ---------- GLB (fewer alphas than USA = easier prod-correlation; country-neutral) ----------
-    dict(
-        name="glb_value_rank", region="GLB", category="model",
-        idea="Stocks that a valuation model ranks as cheap relative to their industry peers outperform as prices "
-             "converge to fundamental value; comparing within exchange x industry removes country effects.",
-        data="star_val_industry_rank is a model ranking of each stock's valuation within its industry.",
-        ops="quantile spreads the ranks evenly; group_normalize compares within exchange x industry groups "
-            "(group_cartesian_product builds them) so the bet is neither country nor industry.",
-        fieldsets=[{"X": "star_val_industry_rank"}],
-        exprs=["group_normalize(quantile({X}), {G})", "group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})"],
-        windows=[20, 60], groups=["group_cartesian_product(exchange, industry)", "group_cartesian_product(country, industry)"],
-        neutral=["INDUSTRY", "COUNTRY"], decays=[0, 4], universe="MINVOL1M",
-    ),
     # ---------- EUR (industry-level neutralization works well in Europe) ----------
     dict(
         name="eur_low_vol", region="EUR", category="pv",
@@ -176,6 +151,88 @@ IDEAS = [
         exprs=["-group_rank(ts_sum({X}, {d}), {G})"],
         windows=[5, 20], groups=["industry", "subindustry"],
         neutral=["INDUSTRY", "REVERSION_AND_MOMENTUM"], decays=[6, 10], universe="TOP2500",
+    ),
+    # ---------- dataset ideas: fields read from BRAIN at run time (template per field) ----------
+    dict(
+        name='insider_analytics', region="USA", category='model', dataset='model244', max_fields=10,
+        idea='Insiders know their company best: stocks where insiders are net buyers outperform, while routine insider selling carries little information (Lakonishok & Lee 2001; Cohen, Malloy & Pomorski 2012).',
+        data='model244 (Insider Transaction Analytics) turns insider filings into per-stock scores of insider activity.',
+        ops='ts_backfill carries the last known value forward so sparse data covers every day; ts_delta (second version) measures how the value changed; group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_backfill({X}, 20), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name='risk_alleviated_mom', region="USA", category='model', dataset='model68', max_fields=10,
+        idea='Momentum works, but crashes hurt it; momentum scores with the crash risk scaled out deliver steadier returns (Barroso & Santa-Clara 2015; Daniel & Moskowitz 2016).',
+        data='model68 (Risk-Alleviated Momentum Scores) provides momentum signals already adjusted for crash risk.',
+        ops='ts_backfill carries the last known value forward so sparse data covers every day; ts_delta (second version) measures how the value changed; group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_backfill({X}, 20), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name='intangible_value', region="USA", category='model', dataset='model313', max_fields=10,
+        idea='Accounting expenses R&D and brand spending instead of capitalising them, so intangible-rich firms look expensive on book value but are often undervalued (Eisfeldt & Papanikolaou 2013; Peters & Taylor 2017).',
+        data="model313 (Intangible Asset Factors) estimates each firm's intangible capital and related value factors.",
+        ops='ts_backfill carries the last known value forward so sparse data covers every day; ts_delta (second version) measures how the value changed; group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_backfill({X}, 20), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name='board_connections', region="USA", category='model', dataset='board_network', max_fields=10,
+        idea='Firms whose directors are well connected get better information and resources and outperform (Larcker, So & Wang 2013).',
+        data="board_network (Board Member Network Analysis) measures how central a company's board is in director networks.",
+        ops='ts_backfill carries the last known value forward so sparse data covers every day; ts_delta (second version) measures how the value changed; group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_backfill({X}, 20), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name='sustainable_profit', region="USA", category='other', dataset='sustainable_profit', max_fields=10,
+        idea='Profitability premium: firms with high and durable profitability earn higher returns than the market expects (Novy-Marx 2013; quality-minus-junk, Asness et al. 2019).',
+        data='sustainable_profit (Sustainable Profitability Factor Library) holds profitability and persistence measures.',
+        ops='ts_backfill carries the last known value forward so sparse data covers every day; ts_delta (second version) measures how the value changed; group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_backfill({X}, 20), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name='earnings_event_risk', region="USA", category='other', dataset='earnings_risk', max_fields=10,
+        idea='Risk around earnings announcements is priced: investors demand a premium for holding stocks with high announcement risk and misprice how that risk resolves (Savor & Wilson 2016).',
+        data="earnings_risk (Earnings Event Risk Model) estimates each stock's risk around its earnings events.",
+        ops='ts_backfill carries the last known value forward so sparse data covers every day; ts_delta (second version) measures how the value changed; group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_backfill({X}, 20), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name='forum_sentiment', region="USA", category='other', dataset='forum_sentiment', max_fields=10,
+        idea='Retail investor forum sentiment moves prices: extreme optimism attracts buying that later reverses, and persistent sentiment trends carry information (Antweiler & Frank 2004; Chen et al. 2014).',
+        data='forum_sentiment (Global Stock Forum Sentiment Signals) scores the tone of posts about each stock.',
+        ops='ts_backfill carries the last known value forward so sparse data covers every day; ts_delta (second version) measures how the value changed; group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_backfill({X}, 20), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name='transferred_sentiment', region="USA", category='sentiment', dataset='news_sentiment_transfer', max_fields=10,
+        idea='News sentiment is priced slowly: stocks with improving news tone keep drifting up for days (Tetlock 2007; Tetlock, Saar-Tsechansky & Macskassy 2008).',
+        data='news_sentiment_transfer (Transferred News Sentiment Analytics) scores the sentiment of news for each stock.',
+        ops='ts_backfill carries the last known value forward so sparse data covers every day; ts_delta (second version) measures how the value changed; group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_backfill({X}, 20), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
+    ),
+    dict(
+        name='earnings_quality_est', region="USA", category='analyst', dataset='analyst55', max_fields=10,
+        idea='Earnings that analysts expect to be of high quality (cash-backed, persistent) are more durable, and the market under-prices that quality (Sloan 1996 accrual anomaly).',
+        data='analyst55 (Earning Quality Analyst Estimates) gives analyst forecasts of earnings-quality metrics.',
+        ops='ts_backfill carries the last known value forward so sparse data covers every day; ts_delta (second version) measures how the value changed; group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_backfill({X}, 20), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
     ),
 ]
 
