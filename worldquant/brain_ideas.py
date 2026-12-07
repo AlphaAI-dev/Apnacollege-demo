@@ -156,11 +156,13 @@ class Engine:
             if len(page) < 50:
                 break
             params["offset"] += 50
-        rows = [f for f in rows if f.get("type") == "MATRIX" and (f.get("coverage") or 0) >= 0.3]
-        rows.sort(key=lambda f: -(f.get("coverage") or 0))
+        rows = [f for f in rows if f.get("type") in ("MATRIX", "VECTOR") and (f.get("coverage") or 0) >= 0.2]
+        rows.sort(key=lambda f: (f.get("type") != "MATRIX", -(f.get("coverage") or 0)))
         rows = rows[:idea.get("max_fields", 10)]
-        idea["fieldsets"] = [{"X": f["id"]} for f in rows]
-        idea["field_desc"] = {f["id"]: (f.get("description") or "").strip() for f in rows}
+        # VECTOR fields hold several values per stock per day: vec_avg turns them into one number
+        expr = lambda f: f["id"] if f.get("type") == "MATRIX" else f"vec_avg({f['id']})"
+        idea["fieldsets"] = [{"X": expr(f)} for f in rows]
+        idea["field_desc"] = {expr(f): (f.get("description") or "").strip() for f in rows}
         log(f"  {idea['name']}: {len(rows)} usable fields in {idea['dataset']}"
             + ("" if rows else " - none (vector-only, low coverage, or no access): skipped"))
 
@@ -257,10 +259,11 @@ class Engine:
                 err += "  -> this implementation is skipped"
             log(f"  ERROR {c['idea']}: {err}")
             return
+        say = (lambda m: None) if cached else log    # results from earlier runs: no repeat lines
         s, f = row.get("sharpe") or 0, row.get("fitness") or 0
         fails = row.get("fails") or []
         stage = {1: "probe", 2: "explore", 3: "robust"}[c["stage"]]
-        log(f"  {tag}{stage:7} {c['idea']:18} sh {s:5.2f} fit {f:5.2f} to {row.get('turnover')}%  "
+        say(f"  {tag}{stage:7} {c['idea']:18} sh {s:5.2f} fit {f:5.2f} to {row.get('turnover')}%  "
             f"{c['universe']} {c['neut'][:6]} d{c['decay']}  {row['alpha_id']}"
             + (f"  FAIL {' '.join(fails)}" if fails else ""))
         if s > self.best.get(c["idea"], (-9,))[0]:    # code already carries any sign flip
@@ -270,7 +273,7 @@ class Engine:
             if s >= PROBE_SHARPE:
                 self.explore(c, 1)
             elif s <= -PROBE_SHARPE:
-                log(f"    {c['idea']}: works in REVERSE (Sharpe {s}); exploring the flipped version - "
+                say(f"    {c['idea']}: works in REVERSE (Sharpe {s}); exploring the flipped version - "
                     "check the reversed story still makes economic sense before submitting.")
                 self.explore(c, -1)
         if c["stage"] == 3:
@@ -278,7 +281,7 @@ class Engine:
             if s >= ROBUST_RATIO * p["row"]["sharpe"]:
                 self.queue_check(p)
             else:
-                log(f"    not robust: {c['universe']} Sharpe {s} < {ROBUST_RATIO} x {p['row']['sharpe']} - dropped")
+                say(f"    not robust: {c['universe']} Sharpe {s} < {ROBUST_RATIO} x {p['row']['sharpe']} - dropped")
             return
         d0 = c.get("delay", 1) == 0                       # Delay-0 cutoffs: Sharpe 2.69, fitness 1.5
         reg_ok = s >= (2.69 if d0 else SHARPE_MIN) and f >= (1.5 if d0 else FITNESS_MIN) and not fails
@@ -296,7 +299,7 @@ class Engine:
             else:
                 self.queue_check(entry)
         elif s >= 1.0 and fails and not wanted:
-            log(f"    near miss ({' '.join(fails)}): see the Learn notes on that test")
+            say(f"    near miss ({' '.join(fails)}): see the Learn notes on that test")
 
     def record_csv(self, c, row):
         new = not os.path.exists(CSV_FILE)
