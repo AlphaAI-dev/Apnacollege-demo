@@ -91,6 +91,52 @@ def count_ops(code):
     return len(calls) + len(re.findall(r"[-+*/<>?]", code))
 
 
+def _calls(code):
+    """(operator, last argument) for each call in an expression, e.g. ('ts_mean', '20')."""
+    out = []
+    for m in re.finditer(r"\b([a-z_][a-z0-9_]*)\(", code):
+        depth, i, start, args = 1, m.end(), m.end(), []
+        while i < len(code) and depth:
+            ch = code[i]
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            elif ch == "," and depth == 1:
+                args.append(code[start:i]); start = i + 1
+            i += 1
+        args.append(code[start:i - 1])
+        out.append((m.group(1), args[-1].strip() if len(args) > 1 else ""))
+    return out
+
+
+OP_TEXT = {
+    "ts_backfill": "ts_backfill (time-series) fills missing values with the last value seen in the past {a} days",
+    "ts_mean": "ts_mean (time-series) averages it over the past {a} days",
+    "ts_delta": "ts_delta (time-series) takes its change over the past {a} days",
+    "ts_sum": "ts_sum (time-series) adds it up over the past {a} days",
+    "ts_std_dev": "ts_std_dev (time-series) measures its volatility over the past {a} days",
+    "ts_decay_linear": "ts_decay_linear (time-series) takes a linearly decaying average over {a} days",
+    "group_rank": "group_rank (cross-sectional) ranks stocks within each {a} group, so the bet is neutral to that grouping",
+    "rank": "rank (cross-sectional) ranks all stocks from 0 to 1",
+    "vec_avg": "vec_avg averages the vector field's values for each stock and day",
+    "zscore": "zscore (cross-sectional) standardises across stocks",
+}
+
+
+def explain(c):
+    steps = []
+    for op, a in reversed(_calls(c["code"])):          # innermost first
+        t = OP_TEXT.get(op)
+        if t and t.format(a=a) not in steps:
+            steps.append(t.format(a=a))
+    direction = ("goes long stocks with LOW values and short stocks with HIGH values (sign reversed)"
+                 if c.get("sign", 1) < 0 or c["code"].lstrip().startswith("-") else
+                 "goes long stocks with HIGH values and short stocks with LOW values")
+    return (f" Steps: {'; '.join(steps)}. Settings: {c['neut'].title()} neutralization, decay {c['decay']}, "
+            f"universe {c['universe']}. Direction: the alpha {direction}.")
+
+
 def description(idea):
     return (f"Idea: {idea['idea']}\nRationale for data used: {idea['data']}\n"
             f"Rationale for operators used: {idea['ops']}")
@@ -157,6 +203,8 @@ class Engine:
                 break
             params["offset"] += 50
         rows = [f for f in rows if f.get("type") in ("MATRIX", "VECTOR") and (f.get("coverage") or 0) >= 0.2]
+        if idea.get("unused_only"):     # webinar: single-dataset Alphas on unused fields earn 3X and are uncrowded
+            rows = [f for f in rows if not f.get("alphaCount")]
         rows.sort(key=lambda f: (f.get("type") != "MATRIX", -(f.get("coverage") or 0)))
         rows = rows[:idea.get("max_fields", 10)]
         # VECTOR fields hold several values per stock per day: vec_avg turns them into one number
@@ -166,7 +214,37 @@ class Engine:
         log(f"  {idea['name']}: {len(rows)} usable fields in {idea['dataset']}"
             + ("" if rows else " - none (vector-only, low coverage, or no access): skipped"))
 
+    def expand_auto(self, idea):
+        """dataset="AUTO": pick the least-crowded, highest-value datasets of a region from the Data API."""
+        params = {"region": idea["region"], "delay": idea.get("delay", 1), "universe": idea["universe"],
+                  "instrumentType": "EQUITY", "limit": 50, "offset": 0}
+        sets = []
+        while True:
+            r = self.brain.request("GET", f"{API}/data-sets", params=params)
+            page = r.json().get("results", []) if r.ok else []
+            sets += page
+            if len(page) < 50 or params["offset"] > 1000:
+                break
+            params["offset"] += 50
+        sets = [d for d in sets if (d.get("alphaCount") or 0) < idea.get("max_alphas", 1000)
+                and (d.get("category") or {}).get("id") not in ("pv", "imbalance")]
+        sets.sort(key=lambda d: (-(d.get("valueScore") or 0), d.get("alphaCount") or 0))
+        out = []
+        for d in sets[:idea.get("n_datasets", 8)]:
+            sub = dict(idea, name=f"{idea['name']}:{d['id']}", dataset=d["id"],
+                       category=(d.get("category") or {}).get("id", idea["category"]),
+                       idea=f"{idea['idea']} Dataset: {d.get('name')} ({d['id']}). {(d.get('description') or '')[:200]}",
+                       data=f"{d['id']} - {d.get('name')}: {(d.get('description') or '')[:200]}")
+            out.append(sub)
+        log(f"  {idea['name']}: picked {len(out)} datasets in {idea['region']}: {', '.join(x['dataset'] for x in out)}")
+        return out
+
     def probes(self):
+        expanded = {}
+        for idea in self.ideas.values():
+            for sub in (self.expand_auto(idea) if idea.get("dataset") == "AUTO" else [idea]):
+                expanded[sub["name"]] = sub
+        self.ideas = expanded
         for idea in self.ideas.values():
             if idea.get("dataset"):
                 self.resolve_dataset(idea)
@@ -363,7 +441,7 @@ class Engine:
         idea = self.ideas[c["idea"]]
         ops = count_ops(c["code"])
         pp = row["sharpe"] >= PP_SHARPE and ops <= PP_OPS and len(c["fields"]) <= PP_FIELDS
-        desc = description(idea)
+        desc = description(idea) + explain(c)
         fdesc = "; ".join(f"{f}: {idea['field_desc'][f]}" for f in c["fields"] if idea.get("field_desc", {}).get(f))
         if fdesc:
             desc = desc.replace("\nRationale for operators used:", f" Field used - {fdesc[:300]}\nRationale for operators used:")

@@ -307,6 +307,37 @@ IDEAS = [
         windows=[20, 60], groups=["industry", "sector"],
         neutral=["COUNTRY", "INDUSTRY"], decays=[8, 12], universe="MINVOL1M",
     ),
+    # ---------- UNUSED FIELDS (3X multiplier, least crowded) - China Alpha Competition first ----------
+    dict(
+        name='unused_chn', region='CHN', category="auto", dataset="AUTO", unused_only=True,
+        n_datasets=12, max_fields=3, max_alphas=2000, delay=1,
+        idea='Unused data fields carry information no other alpha has priced yet: the webinar (Dec 2026) showed single-dataset alphas on unused fields have self-correlation 0.11 vs 0.49, higher out-of-sample Sharpe and a 3X multiplier. Each field is tested as its smoothed level and its change, ranked within peers.',
+        data="Fields with zero existing alphas, chosen from the least-crowded, highest value-score datasets.",
+        ops='ts_backfill fills gaps in sparse data; ts_mean smooths the level (first version) and ts_delta measures its change (second version); group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "sector"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[6, 10], universe='TOP2000U',
+    ),
+    dict(
+        name='unused_usa', region='USA', category="auto", dataset="AUTO", unused_only=True,
+        n_datasets=8, max_fields=3, max_alphas=500, delay=1,
+        idea='Unused data fields carry information no other alpha has priced yet: the webinar (Dec 2026) showed single-dataset alphas on unused fields have self-correlation 0.11 vs 0.49, higher out-of-sample Sharpe and a 3X multiplier. Each field is tested as its smoothed level and its change, ranked within peers.',
+        data="Fields with zero existing alphas, chosen from the least-crowded, highest value-score datasets.",
+        ops='ts_backfill fills gaps in sparse data; ts_mean smooths the level (first version) and ts_delta measures its change (second version); group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "sector"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe='TOP3000',
+    ),
+    dict(
+        name='unused_asi', region='ASI', category="auto", dataset="AUTO", unused_only=True,
+        n_datasets=8, max_fields=3, max_alphas=1000, delay=1,
+        idea='Unused data fields carry information no other alpha has priced yet: the webinar (Dec 2026) showed single-dataset alphas on unused fields have self-correlation 0.11 vs 0.49, higher out-of-sample Sharpe and a 3X multiplier. Each field is tested as its smoothed level and its change, ranked within peers.',
+        data="Fields with zero existing alphas, chosen from the least-crowded, highest value-score datasets.",
+        ops='ts_backfill fills gaps in sparse data; ts_mean smooths the level (first version) and ts_delta measures its change (second version); group_rank compares each stock with its industry peers.',
+        fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
+        windows=[20, 60], groups=["industry", "sector"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[8, 12], universe='MINVOL1M',
+    ),
 ]
 
 # Tested and showed no signal (best Sharpe under 0.5 on 2026-12-03). Kept for the record;
