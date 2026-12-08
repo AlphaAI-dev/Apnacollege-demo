@@ -237,7 +237,8 @@ class Engine:
             time.sleep(5)
         checks = {c.get("name"): c.get("result") for c in st.get("checks", [])}
         pct = lambda v: round(100 * v, 2) if v is not None else None
-        return dict(alpha_id=aid, sharpe=st.get("sharpe"), fitness=st.get("fitness"),
+        inv = (st.get("investabilityConstrained") or {}).get("sharpe")   # proxy for after-cost Sharpe
+        return dict(alpha_id=aid, sharpe=st.get("sharpe"), fitness=st.get("fitness"), inv_sharpe=inv,
                     turnover=pct(st.get("turnover")), returns=pct(st.get("returns")),
                     fails=sorted(n for n, v in checks.items() if v == "FAIL"),
                     pending=sorted(n for n, v in checks.items() if v == "PENDING"))
@@ -285,8 +286,14 @@ class Engine:
             return
         d0 = c.get("delay", 1) == 0                       # Delay-0 cutoffs: Sharpe 2.69, fitness 1.5
         reg_ok = s >= (2.69 if d0 else SHARPE_MIN) and f >= (1.5 if d0 else FITNESS_MIN) and not fails
+        # Webinar (Dec 2026): after costs, Sharpe turns negative above 20% turnover (ASI) - keep it low;
+        # and drop alphas whose Sharpe falls 60%+ under investability constraints.
+        to = row.get("turnover") or 0
+        inv = row.get("inv_sharpe")
+        tradable = inv is None or s <= 0 or inv >= 0.4 * s
         pp_ok = (s >= PP_SHARPE and not pp_blocking(fails) and count_ops(c["code"]) <= PP_OPS
-                 and len(c["fields"]) <= PP_FIELDS and 1 < (row.get("turnover") or 0) < 70)
+                 and len(c["fields"]) <= PP_FIELDS and 1 < to < (20 if c["region"] == "ASI" else 30) and tradable)
+        reg_ok = reg_ok and tradable
         wanted = (reg_ok and self.target != "powerpool") or (pp_ok and self.target != "regular")
         if wanted and row["alpha_id"] not in self.checked:
             self.checked.add(row["alpha_id"])
@@ -373,7 +380,8 @@ class Engine:
             "PURE POWER POOL (counts toward the Power Pool daily quota)"
         block = (f"=== {kind} | {c['idea']} ({idea['region']}-D{c['delay']}-{idea['category']}) ===\n"
                  f"{PLATFORM}/alpha/{row['alpha_id']}\n"
-                 f"Sharpe {row['sharpe']}  fitness {row['fitness']}  turnover {row['turnover']}%  {corr}\n"
+                 f"Sharpe {row['sharpe']}  investable Sharpe {row.get('inv_sharpe')}  fitness {row['fitness']}  "
+                 f"turnover {row['turnover']}%  {corr}\n"
                  f"Settings: {idea['region']} | D{c['delay']} | {c['universe']} | {c['neut'].title()} | Decay {c['decay']} | "
                  f"Truncation 0.08 | Pasteurization On | NaN Off\n{c['code']}\n"
                  f"{ops} operators, {len(c['fields'])} fields"
