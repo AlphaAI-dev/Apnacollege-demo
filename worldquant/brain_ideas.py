@@ -49,7 +49,8 @@ FINAL_FILE = f"{RESULTS}/finalists.txt"
 
 MULTI, BATCH = 8, 10            # consultant limit: 8 multi-simulations x 10 alphas
 PROBE_SHARPE = 1.0              # signal a probe needs before its idea is explored
-PP_SHARPE, PP_OPS, PP_FIELDS = 1.0, 8, 3   # Power Pool: Sharpe >= 1.0, <= 8 operators, <= 3 fields
+PP_SHARPE, PP_OPS, PP_FIELDS = 1.0, 8, 3
+PP_REGIONS = {"USA", "EUR", "ASI", "GLB"}       # Power Pool exists only in these regions   # Power Pool: Sharpe >= 1.0, <= 8 operators, <= 3 fields
 
 
 def pp_blocking(fails):
@@ -364,12 +365,15 @@ class Engine:
             return
         d0 = c.get("delay", 1) == 0                       # Delay-0 cutoffs: Sharpe 2.69, fitness 1.5
         reg_ok = s >= (2.69 if d0 else SHARPE_MIN) and f >= (1.5 if d0 else FITNESS_MIN) and not fails
+        if c["region"] == "CHN":   # China: Sharpe >= 2.08 / returns >= 8% (D1), 3.5 / 12% (D0); no Power Pool
+            reg_ok = (s >= (3.5 if d0 else 2.08) and (row.get("returns") or 0) >= (12 if d0 else 8)
+                      and f >= (1.5 if d0 else 1.0) and not fails)
         # Webinar (Dec 2026): after costs, Sharpe turns negative above 20% turnover (ASI) - keep it low;
         # and drop alphas whose Sharpe falls 60%+ under investability constraints.
         to = row.get("turnover") or 0
         inv = row.get("inv_sharpe")
         tradable = inv is None or s <= 0 or inv >= 0.4 * s
-        pp_ok = (s >= PP_SHARPE and not pp_blocking(fails) and count_ops(c["code"]) <= PP_OPS
+        pp_ok = (c["region"] in PP_REGIONS and s >= PP_SHARPE and not pp_blocking(fails) and count_ops(c["code"]) <= PP_OPS
                  and len(c["fields"]) <= PP_FIELDS and 1 < to < (20 if c["region"] == "ASI" else 30) and tradable)
         reg_ok = reg_ok and tradable
         wanted = (reg_ok and self.target != "powerpool") or (pp_ok and self.target != "regular")
