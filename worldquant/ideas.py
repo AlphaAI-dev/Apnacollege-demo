@@ -242,7 +242,7 @@ IDEAS = [
         ops='ts_backfill fills gaps; ts_mean smooths and compares a recent window with a long one; group_rank compares each stock with its peers; settings decay slows trading so turnover stays under 20% (after-cost Sharpe).',
         fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), 20) - ts_mean(ts_backfill({X}, 20), 252), {G})', 'group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})'],
         windows=[20, 60], groups=["industry", "sector"],
-        neutral=["COUNTRY", "INDUSTRY"], decays=[8, 12], universe="MINVOL1M",
+        neutral=["CROWDING", "REVERSION_AND_MOMENTUM"], decays=[8, 12], universe="MINVOL1M",
     ),
     dict(
         name='asi_nlp_sentiment', region="ASI", category='other', dataset='mmp_nlp_sentiment', max_fields=8,
@@ -251,7 +251,7 @@ IDEAS = [
         ops='ts_backfill fills gaps; ts_mean smooths and compares a recent window with a long one; group_rank compares each stock with its peers; settings decay slows trading so turnover stays under 20% (after-cost Sharpe).',
         fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), 20) - ts_mean(ts_backfill({X}, 20), 252), {G})', 'group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})'],
         windows=[20, 60], groups=["industry", "sector"],
-        neutral=["COUNTRY", "INDUSTRY"], decays=[8, 12], universe="MINVOL1M",
+        neutral=["CROWDING", "REVERSION_AND_MOMENTUM"], decays=[8, 12], universe="MINVOL1M",
     ),
     dict(
         name='asi_news85', region="ASI", category='news', dataset='news85', max_fields=8,
@@ -260,7 +260,7 @@ IDEAS = [
         ops='ts_backfill fills gaps; ts_mean smooths and compares a recent window with a long one; group_rank compares each stock with its peers; settings decay slows trading so turnover stays under 20% (after-cost Sharpe).',
         fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), 20) - ts_mean(ts_backfill({X}, 20), 252), {G})', 'group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})'],
         windows=[20, 60], groups=["industry", "sector"],
-        neutral=["COUNTRY", "INDUSTRY"], decays=[8, 12], universe="MINVOL1M",
+        neutral=["CROWDING", "REVERSION_AND_MOMENTUM"], decays=[8, 12], universe="MINVOL1M",
     ),
     dict(
         name='asi_page_views', region="ASI", category='sentiment', dataset='sentiment7', max_fields=8,
@@ -269,7 +269,7 @@ IDEAS = [
         ops='ts_backfill fills gaps; ts_mean smooths and compares a recent window with a long one; group_rank compares each stock with its peers; settings decay slows trading so turnover stays under 20% (after-cost Sharpe).',
         fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), 5) / ts_mean(ts_backfill({X}, 20), 60), {G})', 'group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})'],
         windows=[20, 60], groups=["industry", "sector"],
-        neutral=["COUNTRY", "INDUSTRY"], decays=[8, 12], universe="MINVOL1M",
+        neutral=["CROWDING", "REVERSION_AND_MOMENTUM"], decays=[8, 12], universe="MINVOL1M",
     ),
     dict(
         name='asi_insider_buying', region="ASI", category='model', dataset='model207', max_fields=8,
@@ -278,7 +278,7 @@ IDEAS = [
         ops='ts_backfill fills gaps; ts_mean smooths and compares a recent window with a long one; group_rank compares each stock with its peers; settings decay slows trading so turnover stays under 20% (after-cost Sharpe).',
         fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 60), {d}) / cap, {G})', 'group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})'],
         windows=[20, 60], groups=["industry", "sector"],
-        neutral=["COUNTRY", "INDUSTRY"], decays=[8, 12], universe="MINVOL1M",
+        neutral=["CROWDING", "REVERSION_AND_MOMENTUM"], decays=[8, 12], universe="MINVOL1M",
     ),
     dict(
         name='asi_behavioral', region="ASI", category='model', dataset='behavioral_signals', max_fields=8,
@@ -287,7 +287,7 @@ IDEAS = [
         ops='ts_backfill fills gaps; ts_mean smooths and compares a recent window with a long one; group_rank compares each stock with its peers; settings decay slows trading so turnover stays under 20% (after-cost Sharpe).',
         fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})'],
         windows=[20, 60], groups=["industry", "sector"],
-        neutral=["COUNTRY", "INDUSTRY"], decays=[8, 12], universe="MINVOL1M",
+        neutral=["CROWDING", "REVERSION_AND_MOMENTUM"], decays=[8, 12], universe="MINVOL1M",
     ),
     dict(
         name='asi_sales_alloc', region="ASI", category='model', dataset='model307', max_fields=8,
@@ -296,7 +296,7 @@ IDEAS = [
         ops='ts_backfill fills gaps; ts_mean smooths and compares a recent window with a long one; group_rank compares each stock with its peers; settings decay slows trading so turnover stays under 20% (after-cost Sharpe).',
         fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})'],
         windows=[20, 60], groups=["industry", "sector"],
-        neutral=["COUNTRY", "INDUSTRY"], decays=[8, 12], universe="MINVOL1M",
+        neutral=["CROWDING", "REVERSION_AND_MOMENTUM"], decays=[8, 12], universe="MINVOL1M",
     ),
     dict(
         name='asi_price_dl', region="ASI", category='model', dataset='price_signal_dl', max_fields=8,
@@ -305,12 +305,12 @@ IDEAS = [
         ops='ts_backfill fills gaps; ts_mean smooths and compares a recent window with a long one; group_rank compares each stock with its peers; settings decay slows trading so turnover stays under 20% (after-cost Sharpe).',
         fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})'],
         windows=[20, 60], groups=["industry", "sector"],
-        neutral=["COUNTRY", "INDUSTRY"], decays=[8, 12], universe="MINVOL1M",
+        neutral=["CROWDING", "REVERSION_AND_MOMENTUM"], decays=[8, 12], universe="MINVOL1M",
     ),
     # ---------- UNUSED FIELDS (3X multiplier, least crowded) - China Alpha Competition first ----------
     dict(
         name='unused_chn', region='CHN', category="auto", dataset="AUTO", unused_only=True,
-        n_datasets=12, max_fields=3, max_alphas=2000, delay=1,
+        n_datasets=20, max_fields=4, max_alphas=2000, delay=1,
         idea='Unused data fields carry information no other alpha has priced yet: the webinar (Dec 2026) showed single-dataset alphas on unused fields have self-correlation 0.11 vs 0.49, higher out-of-sample Sharpe and a 3X multiplier. Each field is tested as its smoothed level and its change, ranked within peers.',
         data="Fields with zero existing alphas, chosen from the least-crowded, highest value-score datasets.",
         ops='ts_backfill fills gaps in sparse data; ts_mean smooths the level (first version) and ts_delta measures its change (second version); group_rank compares each stock with its industry peers.',
@@ -336,7 +336,22 @@ IDEAS = [
         ops='ts_backfill fills gaps in sparse data; ts_mean smooths the level (first version) and ts_delta measures its change (second version); group_rank compares each stock with its industry peers.',
         fieldsets=[], exprs=['group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})', 'group_rank(ts_delta(ts_backfill({X}, 20), {d}), {G})'],
         windows=[20, 60], groups=["industry", "sector"],
-        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[8, 12], universe='MINVOL1M',
+        neutral=["CROWDING", "REVERSION_AND_MOMENTUM"], decays=[8, 12], universe='MINVOL1M',
+    ),
+    dict(
+        name="chn_funda", region="CHN", category="fundamental", dataset="china_funda_data", max_fields=12,
+        idea="China A-shares are retail-driven: stocks that look fundamentally 'hot' get bid up and then mean-revert, "
+             "while unloved fundamentals recover. Our first run found china_funda_data fields work in reverse "
+             "(Sharpe 1.6, turnover 2.5%), consistent with retail over-extrapolation (Barberis, Shleifer & Vishny 1998).",
+        data="china_funda_data: fundamental data for Chinese companies; fields are tested one at a time.",
+        ops="ts_backfill fills gaps between reports; ts_mean smooths the level and ts_delta measures the change; "
+            "ts_rank compares today's value with its own 1-year history; group_rank compares within peers. Low "
+            "turnover keeps China's high trading costs small (the competition scores after-cost Sharpe).",
+        fieldsets=[], exprs=["group_rank(ts_mean(ts_backfill({X}, 60), {d}), {G})",
+                             "group_rank(ts_rank(ts_backfill({X}, 60), 250), {G})",
+                             "group_rank(ts_delta(ts_backfill({X}, 60), {d}), {G})"],
+        windows=[20, 60, 120], groups=["subindustry", "sector"],
+        neutral=["SUBINDUSTRY", "SECTOR", "INDUSTRY"], decays=[10, 15], universe="TOP2000U",
     ),
 ]
 

@@ -44,7 +44,9 @@ RESULTS = "results"
 CACHE_FILE = f"{RESULTS}/sim_cache.json"
 LOG_FILE = f"{RESULTS}/ideas_log.txt"
 CSV_FILE = f"{RESULTS}/ideas_all.csv"
-CHECKS_FILE = f"{RESULTS}/checks.json"   # Check Submission answers, so no alpha is checked twice
+CHECKS_FILE = f"{RESULTS}/checks.json"
+META_FILE = f"{RESULTS}/alpha_meta.json"     # per-alpha pyramid/idea info, read by daily.py
+RUNS_FILE = f"{RESULTS}/runs.jsonl"          # one summary line per run, read by daily.py   # Check Submission answers, so no alpha is checked twice
 FINAL_FILE = f"{RESULTS}/finalists.txt"
 
 MULTI, BATCH = 8, 10            # consultant limit: 8 multi-simulations x 10 alphas
@@ -178,6 +180,8 @@ class Engine:
         self.sent, self.remaining, self.finalists, self.best = 0, None, [], {}
         self.check_done = json.load(open(CHECKS_FILE)) if os.path.exists(CHECKS_FILE) else {}
         self.check_fails = {}
+        self.meta = json.load(open(META_FILE)) if os.path.exists(META_FILE) else {}
+        self.fail_counts, self.n_errors, self.n_new = {}, 0, 0
         self.single_gate = threading.Semaphore(3)
 
     # ---------- queueing ----------
@@ -337,11 +341,22 @@ class Engine:
             elif re.search(r"unknown|invalid|not found|inaccessible", err, re.I):
                 self.bad_lines.add(c["line"])
                 err += "  -> this implementation is skipped"
+            self.n_errors += 1
             log(f"  ERROR {c['idea']}: {err}")
             return
         say = (lambda m: None) if cached else log    # results from earlier runs: no repeat lines
         s, f = row.get("sharpe") or 0, row.get("fitness") or 0
         fails = row.get("fails") or []
+        if not cached:
+            self.n_new += 1
+            for x in fails:
+                self.fail_counts[x] = self.fail_counts.get(x, 0) + 1
+        self.meta[row["alpha_id"]] = dict(idea=c["idea"], region=c["region"], delay=c.get("delay", 1),
+                                          pyramid=f"{c['region']}-D{c.get('delay', 1)}-{self.ideas[c['idea']]['category']}",
+                                          universe=c["universe"], neut=c["neut"], sharpe=s, fitness=f,
+                                          turnover=row.get("turnover"), code=c["code"],
+                                          **{k: v for k, v in self.meta.get(row["alpha_id"], {}).items()
+                                             if k in ("prod_corr", "kind")})
         stage = {1: "probe", 2: "explore", 3: "robust"}[c["stage"]]
         say(f"  {tag}{stage:7} {c['idea']:18} sh {s:5.2f} fit {f:5.2f} to {row.get('turnover')}%  "
             f"{c['universe']} {c['neut'][:6]} d{c['decay']}  {row['alpha_id']}"
@@ -477,6 +492,7 @@ class Engine:
             prod = None
         block += f"Prod-correlation (uniqueness; lower = higher value factor): {prod}\n"
         self.finalists.append((c["idea"], row["sharpe"], block, pyramid, prod))
+        self.meta.setdefault(row["alpha_id"], {}).update(prod_corr=prod, kind=entry.get("kind"))
         with open(FINAL_FILE, "a") as f:
             f.write(block + "\n")
         log("\n*** FINALIST ***\n" + block)
@@ -537,6 +553,12 @@ class Engine:
         except KeyboardInterrupt:
             log("Stopped by Control+C.")
         json.dump(self.cache, open(CACHE_FILE, "w"))
+        json.dump(self.meta, open(META_FILE, "w"))
+        with open(RUNS_FILE, "a") as f:
+            f.write(json.dumps(dict(time=datetime.now().isoformat(timespec="minutes"), ideas=sorted(self.ideas),
+                                    sims=self.sent, new_results=self.n_new, errors=self.n_errors,
+                                    fails=self.fail_counts, finalists=len(self.finalists),
+                                    best={k: v[0] for k, v in self.best.items()})) + "\n")
         log("\n=== SUMMARY ===")
         for name in self.ideas:
             best = self.best.get(name)

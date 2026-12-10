@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""
+One command a day:  python3 daily.py
+
+  1. Simulates (default 450/day = 3,150/week, above the 2,500/week target), split by priority:
+       China competition (CAC 2026)   40%
+       ASI themes (Power Pool, Crowding/RAM x2-x3)   30%
+       everything else (USA, EUR, unused fields)   30%
+  2. Picks today's best 4 alphas (the Daily Limit that counts for pay), one per pyramid first.
+  3. Reads your submitted alphas from BRAIN and writes results/dashboard.html, then opens it:
+     today's target, weekly simulations, 100-alpha progress, submission days, pyramids,
+     Genius progress, what failed and how to fix it, and the base-fee factors from the
+     India Base Fee Calculation page (we can't compute exact dollars - WorldQuant doesn't
+     publish the functions - so it tracks the inputs and the payments you record).
+
+Nothing is submitted automatically: open each pick, click Check Submission, then submit.
+
+    python3 daily.py                 # simulate + dashboard
+    python3 daily.py --budget 600    # more simulations today
+    python3 daily.py --dashboard     # only rebuild the dashboard (no simulations)
+
+Record payments (shown on the dashboard) in results/earnings.json, e.g.
+    {"payments": [{"date": "2026-12-05", "usd": 1.30, "note": "first consultant alpha"}]}
+"""
+import argparse
+import csv
+import html
+import json
+import os
+import re
+import webbrowser
+from collections import Counter
+from datetime import date, datetime, timedelta
+
+try:
+    from zoneinfo import ZoneInfo
+    ET = ZoneInfo("America/New_York")      # BRAIN's day runs on US Eastern time
+except Exception:                          # pragma: no cover
+    ET = None
+
+import brain_ideas as bi
+from brain_search import PLATFORM, Brain, credentials
+from ideas import IDEAS
+
+DASHBOARD = f"{bi.RESULTS}/dashboard.html"
+EARNINGS = f"{bi.RESULTS}/earnings.json"
+CONSULTANT_SINCE = "2026-11-27"            # first consultant base payment; Genius counts from here
+DAILY_LIMIT, WEEKLY_SIMS, TARGET_ALPHAS = 4, 2500, 100
+EXPERT_SIGNALS, EXPERT_PYRAMIDS = 20, 10
+
+FIX_TIPS = {
+    "LOW_SUB_UNIVERSE_SHARPE": "Profit sits in small stocks: try a liquid universe (TOP1000/TOP500), sector grouping, or a slower signal.",
+    "LOW_ROBUST_UNIVERSE_SHARPE.WITH_RATIO": "Fails the robust universe (ASI/CHN): favour broad, liquid signals; avoid size tilts.",
+    "LOW_ROBUST_UNIVERSE_RETURNS": "Robust-universe returns too low: same fix as above - liquid, broad signals.",
+    "LOW_ASI_JPN_SHARPE": "Weak in Japan: ASI alphas need Japan Sharpe >= 1 - use signals that work in large, liquid names.",
+    "CONCENTRATED_WEIGHT": "Too few stocks hold the weight: sparse field - longer ts_backfill, rank/group_rank, wider universe.",
+    "HIGH_TURNOVER": "Trades too much: raise decay, smooth with ts_mean, longer windows.",
+    "LOW_TURNOVER": "Barely trades (<1%): the field rarely changes - use its change (ts_delta) or a shorter window.",
+    "LOW_2Y_SHARPE": "Recent 2 years weak: the signal may be fading - check the yearly table; prefer ideas that still work.",
+    "LOW_SHARPE": "Below the Sharpe cutoff: refine the idea (better field/peer group), not the parameters.",
+    "LOW_FITNESS": "Fitness low: returns small for the turnover - reduce turnover or strengthen the signal.",
+    "LOW_RETURNS": "Returns too low (CHN needs 8%): stronger signal or less neutralization.",
+    "POWER_POOL_CORRELATION": "Too close to one of your Power Pool alphas: needs a genuinely different idea.",
+    "SELF_CORRELATION": "Too close to your own submitted alphas: different dataset or idea.",
+    "PROD_CORRELATION": "Crowded idea: use unused fields / less-used datasets.",
+}
+
+
+def et_today():
+    return datetime.now(ET).date() if ET else date.today()
+
+
+def to_et(ts):
+    try:
+        d = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        return d.astimezone(ET).date() if ET else d.date()
+    except Exception:
+        return None
+
+
+def simulate(brain, budget):
+    groups = [("China competition (CAC 2026)", [i for i in IDEAS if i["region"] == "CHN"], 0.4),
+              ("ASI themes", [i for i in IDEAS if i["region"] == "ASI"], 0.3),
+              ("USA / EUR / other", [i for i in IDEAS if i["region"] not in ("CHN", "ASI")], 0.3)]
+    finalists = []
+    for title, ideas, share in groups:
+        if not ideas:
+            continue
+        bi.log(f"\n######## {title}: {int(budget * share)} simulations ########")
+        e = bi.Engine(brain, ideas, int(budget * share))
+        e.run()
+        finalists += e.finalists
+    return finalists
+
+
+def pick_today(finalists):
+    best = {}
+    for f in sorted(finalists, key=lambda f: -f[1]):
+        best.setdefault(f[0], f)
+    ranked = sorted(best.values(), key=lambda f: (f[1] < 1.2, (f[4] if f[4] is not None else 0.7) >= 0.7, -f[1]))
+    picks, seen = [], set()
+    for f in ranked:                       # one per pyramid first (diversity = value factor)
+        if f[3] not in seen and len(picks) < DAILY_LIMIT:
+            picks.append(f)
+            seen.add(f[3])
+    for f in ranked:
+        if f not in picks and len(picks) < DAILY_LIMIT:
+            picks.append(f)
+    return picks
+
+
+def sims_by_day():
+    out = Counter()
+    if os.path.exists(bi.CSV_FILE):
+        for r in csv.DictReader(open(bi.CSV_FILE)):
+            if r.get("alpha_id"):
+                out[r["time"][:10]] += 1
+    return out
+
+
+def submitted(brain):
+    try:
+        return brain.submitted_alphas()
+    except Exception as e:
+        bi.log(f"Could not read submitted alphas: {e}")
+        return []
+
+
+def describe(a, meta):
+    m = meta.get(a.get("id"), {})
+    st = a.get("settings") or {}
+    reg, dl = st.get("region", "?"), st.get("delay", "?")
+    pyr = m.get("pyramid")
+    if not pyr:
+        p = a.get("pyramids") or []
+        pyr = (p[0].get("name") if p and isinstance(p[0], dict) else None) or f"{reg}-D{dl}-?"
+    names = [c.get("name", "") for c in (a.get("classifications") or []) if isinstance(c, dict)]
+    tags = a.get("tags") or []
+    kind = ("Power Pool" if "PowerPoolSelected" in tags or any("Power Pool" in n for n in names) else "Regular")
+    if any("Single Data" in n or "ATOM" in n for n in names):
+        kind += " + ATOM"
+    stats = a.get("is") or {}
+    return dict(id=a.get("id"), day=to_et(a.get("dateSubmitted") or ""), region=reg, delay=dl, pyramid=pyr,
+                kind=kind, sharpe=stats.get("sharpe"), fitness=stats.get("fitness"),
+                turnover=round(100 * stats["turnover"], 1) if stats.get("turnover") is not None else None,
+                prod=m.get("prod_corr"), code=(a.get("regular") or {}).get("code", m.get("code", "")))
+
+
+def bar(value, target, label):
+    pct = max(0, min(100, 100 * value / target if target else 0))
+    return (f'<div class="metric"><div class="lbl">{label}</div><div class="val">{value} / {target}</div>'
+            f'<div class="bar"><span style="width:{pct:.0f}%"></span></div></div>')
+
+
+def build_dashboard(subs, picks, sims):
+    today = et_today()
+    week_start = today - timedelta(days=today.weekday())
+    q_start = date(today.year, 3 * ((today.month - 1) // 3) + 1, 1)
+    m_start = today.replace(day=1)
+    since = date.fromisoformat(CONSULTANT_SINCE)
+    today_subs = [s for s in subs if s["day"] == today]
+    week_sims = sum(n for d, n in sims.items() if d >= week_start.isoformat())
+    cons = [s for s in subs if s["day"] and s["day"] >= since]
+    quarter = [s for s in cons if s["day"] >= q_start]
+    sub_days_q = len({s["day"] for s in quarter})
+    pyr_q = Counter(s["pyramid"] for s in quarter)
+    complete = [p for p, n in pyr_q.items() if n >= 3 and not p.endswith("-?")]
+    month = [s for s in subs if s["day"] and s["day"] >= m_start]
+    per_day = Counter(s["day"] for s in month)
+    limited = sum(min(DAILY_LIMIT, n) for n in per_day.values())
+    fits = [s["fitness"] for s in month if s["fitness"] is not None]
+    prods = [s["prod"] for s in month if s["prod"] is not None]
+    recent = sorted(subs, key=lambda s: s["day"] or date.min, reverse=True)[:20]
+    runs = [json.loads(line) for line in open(bi.RUNS_FILE)] if os.path.exists(bi.RUNS_FILE) else []
+    today_runs = [r for r in runs if r["time"][:10] == date.today().isoformat()]
+    fails = Counter()
+    for r in today_runs:
+        fails.update(r.get("fails", {}))
+    pays = json.load(open(EARNINGS)).get("payments", []) if os.path.exists(EARNINGS) else []
+    paid = sum(p.get("usd", 0) for p in pays)
+    esc = html.escape
+
+    picks_html = "".join(
+        f'<tr><td>{esc(f[3])}</td><td><a href="{PLATFORM}/alpha/{m.group(1)}" target="_blank">{m.group(1)}</a></td>'
+        f'<td>{f[1]}</td><td>{f[4] if f[4] is not None else "-"}</td><td>{esc(f[0])}</td></tr>'
+        for f in picks for m in [re.search(r"alpha/(\w+)", f[2])] if m) or \
+        '<tr><td colspan="5">No finalist today yet - run again later or add ideas (see "What failed").</td></tr>'
+    subs_html = "".join(
+        f'<tr><td>{s["day"]}</td><td><a href="{PLATFORM}/alpha/{s["id"]}" target="_blank">{s["id"]}</a></td>'
+        f'<td>{esc(s["pyramid"])}</td><td>{esc(s["kind"])}</td><td>{s["sharpe"]}</td><td>{s["fitness"]}</td>'
+        f'<td>{s["turnover"]}</td><td>{s["prod"] if s["prod"] is not None else "-"}</td></tr>' for s in recent)
+    fail_html = "".join(f'<tr><td>{esc(k)}</td><td>{n}</td><td>{esc(FIX_TIPS.get(k, ""))}</td></tr>'
+                        for k, n in fails.most_common(8)) or \
+        f'<tr><td colspan="3">{"No failures recorded today." if today_runs else "No run today yet."}</td></tr>'
+    pyr_html = "".join(f'<span class="chip {"done" if n >= 3 else ""}">{esc(p)}: {n}/3</span>'
+                       for p, n in sorted(pyr_q.items(), key=lambda x: -x[1])) or "none yet"
+    div_html = ", ".join(f"{k}: {v}" for k, v in Counter(s["region"] for s in recent).most_common()) or "-"
+    pay_html = "".join(f'<tr><td>{esc(p.get("date", ""))}</td><td>${p.get("usd", 0):.2f}</td>'
+                       f'<td>{esc(p.get("note", ""))}</td></tr>' for p in pays) or \
+        '<tr><td colspan="3">Add payments to results/earnings.json (see the top of daily.py).</td></tr>'
+    run_line = (f"{sum(r['sims'] for r in today_runs)} simulations, {sum(r['finalists'] for r in today_runs)} "
+                f"finalists, {sum(r['errors'] for r in today_runs)} errors today") if today_runs else "no run today"
+
+    page = f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WQ Daily Dashboard</title><style>
+:root{{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#6b7280;--acc:#2563eb;--ok:#16a34a;--line:#e5e7eb}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#0f1420;--card:#171e2d;--ink:#e6e9ef;--mute:#9aa3b2;--acc:#60a5fa;--ok:#4ade80;--line:#273044}}}}
+body{{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}}
+main{{max-width:1100px;margin:0 auto;padding:16px}} h1{{font-size:22px;margin:4px 0 2px}} h2{{font-size:15px;margin:0 0 10px}}
+.sub{{color:var(--mute);margin-bottom:14px}} .grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}}
+.card{{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}}
+.metric .lbl{{color:var(--mute);font-size:12px}} .metric .val{{font-size:20px;font-weight:600}}
+.bar{{height:8px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:6px}} .bar span{{display:block;height:100%;background:var(--acc)}}
+table{{width:100%;border-collapse:collapse;font-size:13px}} td,th{{text-align:left;padding:6px;border-bottom:1px solid var(--line);vertical-align:top}}
+th{{color:var(--mute);font-weight:500}} a{{color:var(--acc)}} .chip{{display:inline-block;padding:3px 8px;margin:2px;border-radius:999px;border:1px solid var(--line);font-size:12px}}
+.chip.done{{border-color:var(--ok);color:var(--ok)}} .scroll{{overflow-x:auto}} .note{{color:var(--mute);font-size:12px}}
+</style></head><body><main>
+<h1>WorldQuant daily dashboard</h1><div class="sub">BRAIN day {today} (US Eastern) &middot; last run: {esc(run_line)} &middot; generated {datetime.now():%Y-%m-%d %H:%M}</div>
+<div class="grid">
+<div class="card">{bar(len(today_subs), DAILY_LIMIT, "Submitted today (Daily Limit that counts for pay)")}</div>
+<div class="card">{bar(week_sims, WEEKLY_SIMS, f"Simulations this week (since {week_start}, via script)")}</div>
+<div class="card">{bar(len(subs), TARGET_ALPHAS, "Total submitted alphas (SuperAlphas unlock at 100)")}</div>
+<div class="card">{bar(sub_days_q, 5, "Submission days this quarter (quarterly-pay eligibility)")}</div>
+<div class="card">{bar(len(quarter), EXPERT_SIGNALS, "Genius signals this quarter (Expert)")}</div>
+<div class="card">{bar(len(complete), EXPERT_PYRAMIDS, "Completed pyramids this quarter (3 alphas each)")}</div>
+</div>
+<div class="card"><h2>Today's picks (submit after Check Submission; max {DAILY_LIMIT})</h2><div class="scroll"><table>
+<tr><th>Pyramid</th><th>Alpha</th><th>Sharpe</th><th>Prod corr</th><th>Idea</th></tr>{picks_html}</table></div>
+<div class="note">Each pick needs: Check Submission clean &middot; Power Pool: tag PowerPoolSelected + description &middot; CHN picks are regular alphas for the China competition (10 needed by Jan 3).</div></div>
+<div class="card"><h2>Pyramids this quarter (consultant submissions)</h2>{pyr_html}
+<div class="note">Expert needs {EXPERT_PYRAMIDS} pyramids &times; 3 alphas. Aim new submissions at pyramids below 3.</div></div>
+<div class="card"><h2>What failed today and how to fix it</h2><div class="scroll"><table><tr><th>Test</th><th>Count</th><th>Fix</th></tr>{fail_html}</table></div></div>
+<div class="card"><h2>Recent submissions</h2><div class="scroll"><table>
+<tr><th>Day</th><th>Alpha</th><th>Pyramid</th><th>Type</th><th>Sharpe</th><th>Fitness</th><th>Turnover %</th><th>Prod corr</th></tr>{subs_html}</table></div>
+<div class="note">Regions in the last 20: {esc(div_html)}</div></div>
+<div class="card"><h2>Base fee inputs (India Base Fee Calculation, Jan-2022 agreement)</h2><table>
+<tr><td>Tier</td><td>{"Tier 1 (1+ qualifying alpha this month) - eligible, up to USD 3,500/month" if month else "Tier 2 - submit 1 alpha this month to qualify"}</td></tr>
+<tr><td>Quantity factor input</td><td>Limited submission count this month: {limited} (only the first 4 alphas + 1 SuperAlpha per day count)</td></tr>
+<tr><td>Quality factor inputs</td><td>avg fitness {round(sum(fits) / len(fits), 2) if fits else "-"} &middot; avg prod corr {round(sum(prods) / len(prods), 2) if prods else "-"} (lower is better) &middot; regions used: {esc(", ".join(sorted({s["region"] for s in month})) or "-")} &middot; themes/multipliers add on top</td></tr>
+<tr><td>Value factor inputs</td><td>diversity: {len({s["pyramid"] for s in recent})} pyramids in the last {len(recent)} submissions; uniqueness = low prod/self correlation</td></tr>
+<tr><td>Self-growth</td><td>beat your own past quantity and quality each period</td></tr>
+</table><div class="note">WorldQuant does not publish the functions f(...), so exact daily dollars can't be computed here - the page tracks the inputs. Recorded payments: <b>${paid:.2f}</b></div>
+<div class="scroll"><table><tr><th>Date</th><th>USD</th><th>Note</th></tr>{pay_html}</table></div></div>
+</main></body></html>"""
+    with open(DASHBOARD, "w") as f:
+        f.write(page)
+    return DASHBOARD
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--budget", type=int, default=450, help="simulations today (default 450 = 3,150/week)")
+    ap.add_argument("--dashboard", action="store_true", help="only rebuild the dashboard")
+    args = ap.parse_args()
+    os.makedirs(bi.RESULTS, exist_ok=True)
+    brain = Brain(*credentials())
+    picks = []
+    if not args.dashboard:
+        picks = pick_today(simulate(brain, args.budget))
+        if picks:
+            bi.log(f"\n=== TODAY'S {len(picks)} PICKS (one per pyramid first) ===")
+            for f in picks:
+                bi.log(f"[{f[3]}]\n{f[2]}")
+    meta = json.load(open(bi.META_FILE)) if os.path.exists(bi.META_FILE) else {}
+    subs = [describe(a, meta) for a in submitted(brain)]
+    path = build_dashboard(subs, picks, sims_by_day())
+    bi.log(f"\nDashboard: {os.path.abspath(path)}")
+    try:
+        webbrowser.open("file://" + os.path.abspath(path))
+    except Exception:
+        pass
+    os._exit(0)
+
+
+if __name__ == "__main__":
+    main()
