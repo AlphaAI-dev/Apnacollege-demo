@@ -17,11 +17,18 @@ What it does
      Check Submission and writes the Power Pool description from the hypothesis.
   Add --run to simulate them straight away.
 
-LLM key: any OpenAI-compatible API (OpenRouter has free models, Gemini AI Studio has a
-free tier). Put this in ~/.llm_config (chmod 600; it is NOT in the repo):
-  {"base_url": "https://openrouter.ai/api/v1", "model": "google/gemini-2.5-flash", "api_key": "sk-..."}
-or set LLM_BASE_URL / LLM_MODEL / LLM_API_KEY. Only field names, field descriptions and
-operator names are sent to the LLM - never your alphas' PnL or your BRAIN login.
+Model: Claude by default (official Anthropic SDK, pip3 install anthropic):
+  --model opus    claude-opus-5-5   (default; good balance)
+  --model sonnet  claude-sonnet-5-5 (cheaper, fast)
+  --model fable   claude-fable-5-2  (most capable, most expensive: hard datasets)
+  --effort medium | high            (default medium; high = deeper reasoning, more tokens)
+Sign in once with `ant auth login` (or export ANTHROPIC_API_KEY=...). Refusal fallbacks
+are on: if a model declines, the API reruns the request on a fallback model.
+Any other --model name goes to an OpenAI-compatible API configured in ~/.llm_config
+(chmod 600, not in the repo):
+  {"base_url": "https://openrouter.ai/api/v1", "api_key": "sk-..."}
+Only field names, field descriptions, operator names and earlier Sharpe values are sent
+to the model - never your BRAIN login.
 """
 import argparse
 import csv
@@ -73,14 +80,65 @@ ANSWER: only JSON:
 
 # ---------- LLM ----------
 
-def llm_config():
-    cfg = {}
+CLAUDE = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "fable": "claude-fable-5-2"}
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "plan": {"type": "string"},
+        "alphas": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"hypothesis": {"type": "string"}, "expression": {"type": "string"},
+                           "direction": {"type": "string"}},
+            "required": ["hypothesis", "expression", "direction"], "additionalProperties": False}},
+    },
+    "required": ["plan", "alphas"], "additionalProperties": False,
+}
+
+
+def claude_chat(cfg, messages):
+    """Claude via the Anthropic SDK: adaptive thinking, chosen effort, JSON-schema output."""
+    import anthropic
+    client = anthropic.Anthropic()          # ANTHROPIC_API_KEY or an `ant auth login` profile
+    system = messages[0]["content"]
+    convo = messages[1:]
+    try:
+        r = client.beta.messages.create(
+            model=cfg["model"], max_tokens=16000, system=system, messages=convo,
+            output_config={"effort": cfg["effort"], "format": {"type": "json_schema", "schema": SCHEMA}},
+            betas=["server-side-fallback-2026-07-01"], fallbacks="default")
+    except TypeError:
+        sys.exit("Your anthropic package is too old for these models (Python 3.9 can only install old "
+                 "versions). Install Python 3.12 (brew install python@3.12), then: "
+                 "python3.12 -m pip install anthropic requests && python3.12 llm_agent.py ...")
+    except anthropic.AuthenticationError:
+        sys.exit("Claude login missing: run `ant auth login` (or export ANTHROPIC_API_KEY=...).")
+    except anthropic.RateLimitError:
+        sys.exit("Claude rate limit hit - wait a minute and rerun.")
+    except anthropic.APIStatusError as e:
+        sys.exit(f"Claude API error {e.status_code}: {str(e)[:300]}")
+    except anthropic.APIConnectionError:
+        sys.exit("Could not reach the Claude API (network).")
+    if r.stop_reason == "refusal":
+        print("Claude declined this request; try another --hint.")
+        return {"alphas": []}
+    u = r.usage
+    print(f"  [{r.model} effort {cfg['effort']}: {u.input_tokens} in / {u.output_tokens} out tokens]")
+    text = next((b.text for b in r.content if b.type == "text"), "{}")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return {"alphas": []}
+
+
+def llm_config(model="opus", effort="medium"):
+    if model in CLAUDE or model.startswith("claude-"):
+        return {"provider": "claude", "model": CLAUDE.get(model, model), "effort": effort}
+    cfg = {"provider": "openai_compat", "model": model}
     if os.path.exists(CONFIG):
         if os.stat(CONFIG).st_mode & (stat.S_IRGRP | stat.S_IROTH):
             os.chmod(CONFIG, 0o600)
-        cfg = json.load(open(CONFIG))
+        cfg = {**json.load(open(CONFIG)), "provider": "openai_compat", "model": model}
     cfg["base_url"] = os.environ.get("LLM_BASE_URL", cfg.get("base_url", "https://openrouter.ai/api/v1"))
-    cfg["model"] = os.environ.get("LLM_MODEL", cfg.get("model", "google/gemini-2.5-flash"))
     cfg["api_key"] = os.environ.get("LLM_API_KEY", cfg.get("api_key", ""))
     if not cfg["api_key"]:
         sys.exit(f"No LLM key. Create {CONFIG} as shown at the top of llm_agent.py, then chmod 600 it.")
@@ -88,6 +146,8 @@ def llm_config():
 
 
 def chat(cfg, messages):
+    if cfg["provider"] == "claude":
+        return claude_chat(cfg, messages)
     r = requests.post(f"{cfg['base_url'].rstrip('/')}/chat/completions", timeout=180,
                       headers={"Authorization": f"Bearer {cfg['api_key']}"},
                       json={"model": cfg["model"], "messages": messages, "temperature": 0.7,
@@ -253,10 +313,12 @@ def main():
     ap.add_argument("--neutral", default="INDUSTRY,SUBINDUSTRY")
     ap.add_argument("--decays", default="4,8")
     ap.add_argument("--min-coverage", type=float, default=0.5, help="webinar tip: prefer >= 0.7")
+    ap.add_argument("--model", default="opus", help="opus | sonnet | fable | any OpenAI-compatible model id")
+    ap.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh"])
     ap.add_argument("--run", action="store_true", help="simulate the valid ideas right away")
     ap.add_argument("--max-sims", type=int, default=120)
     a = ap.parse_args()
-    cfg = llm_config()
+    cfg = llm_config(a.model, a.effort)
     email, password = credentials()
     brain = Brain(email, password)
     good, all_fields = research(brain, cfg, a)
