@@ -152,6 +152,28 @@ def bar(value, target, label):
             f'<div class="bar"><span style="width:{pct:.0f}%"></span></div></div>')
 
 
+def near_misses(days=7, n=12):
+    if not os.path.exists(bi.CSV_FILE):
+        return '<tr><td colspan="6">No results yet.</td></tr>'
+    cutoff = (date.today() - timedelta(days=days)).isoformat()
+    best = {}
+    for r in csv.DictReader(open(bi.CSV_FILE)):
+        try:
+            sh = float(r["sharpe"] or "nan")
+        except ValueError:
+            continue
+        if r["time"][:10] < cutoff or not sh > 0:
+            continue
+        if r["idea"] not in best or sh > float(best[r["idea"]]["sharpe"]):
+            best[r["idea"]] = r
+    rows = sorted(best.values(), key=lambda r: -float(r["sharpe"]))[:n]
+    link = "https://platform.worldquantbrain.com/alpha/"
+    return "".join(
+        f'<tr><td>{r["idea"]}</td><td><a href="{link}{r["alpha_id"]}">{r["alpha_id"]}</a></td>'
+        f'<td>{float(r["sharpe"]):.2f}</td><td>{r["fitness"]}</td><td>{r["turnover"]}%</td>'
+        f'<td>{r["fails"] or "check pending"}</td></tr>' for r in rows) or '<tr><td colspan="6">No positive results yet.</td></tr>'
+
+
 def build_dashboard(subs, picks, sims):
     today = et_today()
     week_start = today - timedelta(days=today.weekday())
@@ -173,6 +195,7 @@ def build_dashboard(subs, picks, sims):
     recent = sorted(subs, key=lambda s: s["day"] or date.min, reverse=True)[:20]
     runs = [json.loads(line) for line in open(bi.RUNS_FILE)] if os.path.exists(bi.RUNS_FILE) else []
     today_runs = [r for r in runs if r["time"][:10] == date.today().isoformat()]
+    near_html = near_misses()
     fails = Counter()
     for r in today_runs:
         fails.update(r.get("fails", {}))
@@ -227,6 +250,9 @@ th{{color:var(--mute);font-weight:500}} a{{color:var(--acc)}} .chip{{display:inl
 <div class="card"><h2>Today's picks (submit after Check Submission; max {DAILY_LIMIT})</h2><div class="scroll"><table>
 <tr><th>Pyramid</th><th>Alpha</th><th>Sharpe</th><th>Prod corr</th><th>Idea</th></tr>{picks_html}</table></div>
 <div class="note">Each pick needs: Check Submission clean &middot; Power Pool: tag PowerPoolSelected + description &middot; CHN picks are regular alphas for the China competition (10 needed by Jan 3).</div></div>
+<div class="card"><h2>Closest to passing (last 7 days, best per idea)</h2><div class="scroll"><table>
+<tr><th>Idea</th><th>Alpha</th><th>Sharpe</th><th>Fitness</th><th>Turnover</th><th>Still failing</th></tr>{near_html}</table></div>
+<div class="note">Not submittable yet. Use these to decide which idea to improve; CHN needs Sharpe 2.08, returns 8%, fitness 1.0.</div></div>
 <div class="card"><h2>Pyramids this quarter (consultant submissions)</h2>{pyr_html}
 <div class="note">Expert needs {EXPERT_PYRAMIDS} pyramids &times; 3 alphas. Aim new submissions at pyramids below 3.</div></div>
 <div class="card"><h2>What failed today and how to fix it</h2><div class="scroll"><table><tr><th>Test</th><th>Count</th><th>Fix</th></tr>{fail_html}</table></div></div>
