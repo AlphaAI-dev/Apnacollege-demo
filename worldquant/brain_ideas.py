@@ -193,7 +193,10 @@ class Engine:
         if k in self.cache:                     # simulated before: reuse, don't spend a simulation
             self.handle(c, self.cache[k], cached=True)
         else:
-            self.queue.append(c)
+            if c["stage"] > 1:                  # variations of promising signals jump the queue
+                self.queue.appendleft(c)
+            else:
+                self.queue.append(c)
 
     def resolve_dataset(self, idea):
         """Dataset ideas: read the dataset's fields (MATRIX type, decent coverage) from the Data API."""
