@@ -353,8 +353,23 @@ IDEAS = [
         windows=[20, 60, 120], groups=["subindustry", "sector"],
         neutral=["SUBINDUSTRY", "SECTOR", "INDUSTRY"], decays=[10, 15], universe="TOP2000U",
     ),
+    dict(
+        name="eur_d0_blame_tone", region="EUR", delay=0, category="sentiment",
+        idea="Companies whose financial texts use more blame-related language (excuses, attributing problems to "
+             "others) tend to be hiding weak fundamentals; their stocks underperform peers as the problems "
+             "surface (tone literature: Tetlock 2007, Loughran & McDonald 2011). Delay 0 trades the same day.",
+        data="Financial Opinion Mining (other553): blame-term count scaled by total word count gives the share of "
+             "blame language, so long documents are not penalised; underutilized fields earn a higher value factor.",
+        ops="ts_backfill carries the last text forward; the ratio is the blame share; ts_mean smooths it; the minus "
+            "sign shorts high-blame firms; group_rank compares within peers.",
+        fieldsets=[{"X": "oth553_p_blamecnt", "Y": "oth553_p_wordcnt"},
+                   {"X": "oth553_a_blamecnt", "Y": "oth553_a_wordcnt"},
+                   {"X": "oth553_p_poscnt", "Y": "oth553_p_wordcnt"}],
+        exprs=["group_rank(-ts_mean(ts_backfill({X}, 60) / ts_backfill({Y}, 60), {d}), {G})"],
+        windows=[20, 60], groups=["industry", "sector"],
+        neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[6, 10], universe="TOP2500",
+    ),
 ]
-
 # Tested and showed no signal (best Sharpe under 0.5 on 2026-12-03). Kept for the record;
 # their results are cached, so moving one back into IDEAS costs no simulations.
 RETIRED = [
@@ -437,3 +452,16 @@ RETIRED = [
         neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8], universe="TOP3000",
     ),
 ]
+
+
+# Ideas written by the grounded LLM agent (llm_agent.py), each with its own hypothesis.
+# Review results/llm_ideas.json before relying on them; delete an entry to drop it.
+import json as _json
+import os as _os
+
+_LLM_FILE = _os.path.join("results", "llm_ideas.json")
+if _os.path.exists(_LLM_FILE):
+    try:
+        IDEAS += _json.load(open(_LLM_FILE))
+    except ValueError:
+        pass

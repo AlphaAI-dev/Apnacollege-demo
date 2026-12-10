@@ -39,10 +39,11 @@ except Exception:                          # pragma: no cover
     ET = None
 
 import brain_ideas as bi
-from brain_search import PLATFORM, Brain, credentials
+from brain_search import API, PLATFORM, Brain, credentials
 from ideas import IDEAS
 
 DASHBOARD = f"{bi.RESULTS}/dashboard.html"
+esc = html.escape
 EARNINGS = f"{bi.RESULTS}/earnings.json"
 CONSULTANT_SINCE = "2026-11-27"            # first consultant base payment; Genius counts from here
 DAILY_LIMIT, WEEKLY_SIMS, TARGET_ALPHAS = 4, 2500, 100
@@ -152,6 +153,40 @@ def bar(value, target, label):
             f'<div class="bar"><span style="width:{pct:.0f}%"></span></div></div>')
 
 
+def official_pyramids(brain):
+    """BRAIN's own pyramid counts and theme multipliers (endpoints found in Alpha Harness)."""
+    today = et_today()
+    q_start = date(today.year, 3 * ((today.month - 1) // 3) + 1, 1)
+    try:
+        mult = brain.request("GET", f"{API}/users/self/activities/pyramid-multipliers").json().get("pyramids", [])
+        cnt = brain.request("GET", f"{API}/users/self/activities/pyramid-alphas",
+                            params={"startDate": q_start.isoformat(), "endDate": today.isoformat()}
+                            ).json().get("pyramids", [])
+    except Exception as e:
+        return f'<div class="note">Could not read pyramids from BRAIN ({esc(str(e)[:80])}).</div>'
+    key = lambda x: ((x.get("category") or {}).get("id"), x.get("region"), int(x.get("delay", 1)))
+    counts = {key(x): x.get("alphaCount", 0) for x in cnt}
+    rows = [(key(x), x.get("multiplier") or 1, counts.get(key(x), 0)) for x in mult if key(x)[0]]
+    done = sum(1 for _, _, n in rows if n >= 3)
+    started = sorted((r for r in rows if 0 < r[2] < 3), key=lambda r: (-r[2], -r[1]))
+    fresh = sorted((r for r in rows if r[2] == 0), key=lambda r: -r[1])[:12]
+    cell = lambda r: f'<span class="chip">{esc(r[0][1])}-D{r[0][2]}-{esc(r[0][0])}: {r[2]}/3 &times;{r[1]}</span>'
+    return (f'<div class="note"><b>Official count: {done} completed pyramids this quarter.</b> '
+            f'Finish started ones first (each needs 3 alphas), then the highest multipliers.</div>'
+            f'<div><b>Started:</b> {"".join(map(cell, started)) or "none"}</div>'
+            f'<div><b>Best new (highest multiplier):</b> {"".join(map(cell, fresh))}</div>')
+
+
+def osmosis_plan(subs):
+    scopes = Counter("-".join(s["pyramid"].split("-")[:2]) for s in subs if s["pyramid"] and not s["pyramid"].startswith("?"))
+    rows = "".join(f'<tr><td>{esc(sc)}</td><td>{n}</td><td>{"ready: give 10,000 pts to each of 10 alphas" if n >= 10 else f"needs {10 - n} more alphas"}</td></tr>'
+                   for sc, n in scopes.most_common())
+    ready = sum(1 for n in scopes.values() if n >= 10)
+    return (f'<table><tr><th>Scope</th><th>Submitted alphas</th><th>Osmosis</th></tr>{rows}</table>'
+            f'<div class="note">{ready}/3 scopes ready. Allocation locks Sunday 23:59 EST; allocate in Alphas &rsaquo; '
+            f'Submitted &rsaquo; Osmosis Points, then use "Osmosis Scale".</div>')
+
+
 def near_misses(days=7, n=12):
     if not os.path.exists(bi.CSV_FILE):
         return '<tr><td colspan="6">No results yet.</td></tr>'
@@ -174,7 +209,7 @@ def near_misses(days=7, n=12):
         f'<td>{r["fails"] or "check pending"}</td></tr>' for r in rows) or '<tr><td colspan="6">No positive results yet.</td></tr>'
 
 
-def build_dashboard(subs, picks, sims):
+def build_dashboard(subs, picks, sims, official=""):
     today = et_today()
     week_start = today - timedelta(days=today.weekday())
     q_start = date(today.year, 3 * ((today.month - 1) // 3) + 1, 1)
@@ -253,6 +288,8 @@ th{{color:var(--mute);font-weight:500}} a{{color:var(--acc)}} .chip{{display:inl
 <div class="card"><h2>Closest to passing (last 7 days, best per idea)</h2><div class="scroll"><table>
 <tr><th>Idea</th><th>Alpha</th><th>Sharpe</th><th>Fitness</th><th>Turnover</th><th>Still failing</th></tr>{near_html}</table></div>
 <div class="note">Not submittable yet. Use these to decide which idea to improve; CHN needs Sharpe 2.08, returns 8%, fitness 1.0.</div></div>
+<div class="card"><h2>Pyramids (from BRAIN, this quarter)</h2>{official}</div>
+<div class="card"><h2>Osmosis readiness (min 3 scopes &times; 10 alphas &times; 100k points)</h2>{osmosis_plan(subs)}</div>
 <div class="card"><h2>Pyramids this quarter (consultant submissions)</h2>{pyr_html}
 <div class="note">Expert needs {EXPERT_PYRAMIDS} pyramids &times; 3 alphas. Aim new submissions at pyramids below 3.</div></div>
 <div class="card"><h2>What failed today and how to fix it</h2><div class="scroll"><table><tr><th>Test</th><th>Count</th><th>Fix</th></tr>{fail_html}</table></div></div>
@@ -289,7 +326,7 @@ def main():
                 bi.log(f"[{f[3]}]\n{f[2]}")
     meta = json.load(open(bi.META_FILE)) if os.path.exists(bi.META_FILE) else {}
     subs = [describe(a, meta) for a in submitted(brain)]
-    path = build_dashboard(subs, picks, sims_by_day())
+    path = build_dashboard(subs, picks, sims_by_day(), official_pyramids(brain))
     bi.log(f"\nDashboard: {os.path.abspath(path)}")
     try:
         webbrowser.open("file://" + os.path.abspath(path))
