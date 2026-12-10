@@ -17,16 +17,14 @@ What it does
      Check Submission and writes the Power Pool description from the hypothesis.
   Add --run to simulate them straight away.
 
-Model: Claude by default (official Anthropic SDK, pip3 install anthropic):
-  --model opus    claude-opus-5-5   (default; good balance)
-  --model sonnet  claude-sonnet-5-5 (cheaper, fast)
-  --model fable   claude-fable-5-2  (most capable, most expensive: hard datasets)
-  --effort medium | high            (default medium; high = deeper reasoning, more tokens)
-Sign in once with `ant auth login` (or export ANTHROPIC_API_KEY=...). Refusal fallbacks
-are on: if a model declines, the API reruns the request on a fallback model.
-Any other --model name goes to an OpenAI-compatible API configured in ~/.llm_config
-(chmod 600, not in the repo):
-  {"base_url": "https://openrouter.ai/api/v1", "api_key": "sk-..."}
+Model (default --model free costs nothing):
+  free    Google Gemini free tier (AI Studio key, no card needed). Put this in ~/.llm_config
+          (chmod 600; it is NOT in the repo):
+            {"api_key": "YOUR_AI_STUDIO_KEY"}
+          Optional: "model": "...", "base_url": "..." to use another free OpenAI-compatible
+          service instead, e.g. OpenRouter's ":free" models (base_url https://openrouter.ai/api/v1).
+  opus | sonnet | fable  Claude API (paid per token, NOT included in Claude Pro; needs
+          `ant auth login` or ANTHROPIC_API_KEY and pip3 install anthropic). --effort medium|high.
 Only field names, field descriptions, operator names and earlier Sharpe values are sent
 to the model - never your BRAIN login.
 """
@@ -130,15 +128,20 @@ def claude_chat(cfg, messages):
         return {"alphas": []}
 
 
-def llm_config(model="opus", effort="medium"):
+GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai"
+
+
+def llm_config(model="free", effort="medium"):
     if model in CLAUDE or model.startswith("claude-"):
         return {"provider": "claude", "model": CLAUDE.get(model, model), "effort": effort}
-    cfg = {"provider": "openai_compat", "model": model}
+    cfg = {}
     if os.path.exists(CONFIG):
         if os.stat(CONFIG).st_mode & (stat.S_IRGRP | stat.S_IROTH):
             os.chmod(CONFIG, 0o600)
-        cfg = {**json.load(open(CONFIG)), "provider": "openai_compat", "model": model}
-    cfg["base_url"] = os.environ.get("LLM_BASE_URL", cfg.get("base_url", "https://openrouter.ai/api/v1"))
+        cfg = json.load(open(CONFIG))
+    cfg["provider"] = "openai_compat"
+    cfg["model"] = cfg.get("model", "gemini-2.5-flash") if model == "free" else model
+    cfg["base_url"] = os.environ.get("LLM_BASE_URL", cfg.get("base_url", GEMINI))
     cfg["api_key"] = os.environ.get("LLM_API_KEY", cfg.get("api_key", ""))
     if not cfg["api_key"]:
         sys.exit(f"No LLM key. Create {CONFIG} as shown at the top of llm_agent.py, then chmod 600 it.")
@@ -148,10 +151,16 @@ def llm_config(model="opus", effort="medium"):
 def chat(cfg, messages):
     if cfg["provider"] == "claude":
         return claude_chat(cfg, messages)
-    r = requests.post(f"{cfg['base_url'].rstrip('/')}/chat/completions", timeout=180,
-                      headers={"Authorization": f"Bearer {cfg['api_key']}"},
-                      json={"model": cfg["model"], "messages": messages, "temperature": 0.7,
-                            "response_format": {"type": "json_object"}})
+    url = f"{cfg['base_url'].rstrip('/')}/chat/completions"
+    body = {"model": cfg["model"], "messages": messages, "temperature": 0.7,
+            "response_format": {"type": "json_object"}}
+    hdr = {"Authorization": f"Bearer {cfg['api_key']}"}
+    r = requests.post(url, timeout=180, headers=hdr, json=body)
+    if r.status_code == 400:                 # some free models reject response_format
+        body.pop("response_format")
+        r = requests.post(url, timeout=180, headers=hdr, json=body)
+    if r.status_code == 429:
+        sys.exit("Free-tier limit reached for now - wait a minute (or until tomorrow) and rerun.")
     if not r.ok:
         sys.exit(f"LLM error {r.status_code}: {r.text[:300]}")
     text = r.json()["choices"][0]["message"]["content"]
@@ -313,7 +322,8 @@ def main():
     ap.add_argument("--neutral", default="INDUSTRY,SUBINDUSTRY")
     ap.add_argument("--decays", default="4,8")
     ap.add_argument("--min-coverage", type=float, default=0.5, help="webinar tip: prefer >= 0.7")
-    ap.add_argument("--model", default="opus", help="opus | sonnet | fable | any OpenAI-compatible model id")
+    ap.add_argument("--model", default="free",
+                    help="free (Gemini / your ~/.llm_config, no cost) | opus | sonnet | fable (paid Claude API)")
     ap.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh"])
     ap.add_argument("--run", action="store_true", help="simulate the valid ideas right away")
     ap.add_argument("--max-sims", type=int, default=120)
