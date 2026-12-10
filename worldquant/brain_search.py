@@ -197,15 +197,20 @@ class Brain:
                 self.session.cookies.set(c["name"], c["value"], domain=c["domain"], path=c["path"])
         except Exception:
             pass
-        if self.authenticated():
+        if self.authenticated(min_left=5400):     # need ~90 min left, or a run can expire midway
             print("Logged in to BRAIN (saved session, no face check needed).")
         else:
             self.login()
 
-    def authenticated(self):
+    def authenticated(self, min_left=0):
+        """True if logged in with at least min_left seconds before BRAIN's session expires."""
         try:
             r = self.session.get(f"{API}/authentication", timeout=60)
-            return r.status_code == 200 and "user" in (r.json() if r.content else {})
+            body = r.json() if r.content else {}
+            if r.status_code != 200 or "user" not in body:
+                return False
+            left = (body.get("token") or {}).get("expiry")
+            return left is None or float(left) >= min_left
         except Exception:
             return False
 
@@ -231,7 +236,8 @@ class Brain:
             sys.exit(f"Login failed ({r.status_code}): {body}  - check your email and password.")
         loc = r.headers.get("Location") or f"/authentication/persona?inquiry={body.get('inquiry')}"
         url = urljoin(r.url, loc)
-        print("\nBRAIN wants a face check (biometrics) before the script can log in.")
+        print("\a\n" + "=" * 70 + "\n  ACTION NEEDED: BRAIN wants a face check (biometrics). The run is PAUSED\n"
+              "  until you finish it - simulations continue right after.\n" + "=" * 70)
         for _ in range(5):
             input(f"1. Open this link in your browser and finish the check:\n   {url}\n"
                   "2. When the page says it's done, come back here and press Enter... ")
