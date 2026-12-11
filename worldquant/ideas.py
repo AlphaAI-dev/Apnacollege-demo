@@ -407,6 +407,53 @@ IDEAS = [
                       ("model31", "model"), ("model122", "model"), ("fundamental5", "fundamental"),
                       ("fundamental17", "fundamental"), ("fundamental27", "fundamental"),
                       ("analyst14", "analyst"), ("analyst17", "analyst")]],
+    # ===== DAILY SUBMISSION ENGINE: proven datasets x simple single-field templates =====
+    # BRAIN tutorial method ("repeatedly change data fields with simple operators like rank / ts_rank").
+    # Single dataset = ATOM, <=8 ops and 1 field = Power Pool eligible; one dataset per category = pyramids.
+    *[dict(
+        name=f"sweep_usa_{ds}", region="USA", category=cat, dataset=ds, max_fields=25, min_coverage=0.7,
+        idea=f"{cat.capitalize()} signal from {ds}: stocks whose value of this measure is high compared with "
+             "their own past and with industry peers are being re-rated by the market; the relative position "
+             "predicts returns over the following weeks.",
+        data=f"{ds} ({cat}); fields with at least 70% coverage of TOP3000 so the bet is broad.",
+        ops="ts_backfill fills reporting gaps; ts_rank / ts_zscore / ts_delta compare the value with its own "
+            "history; group_rank compares stocks within their group so the bet is not a sector bet.",
+        fieldsets=[],
+        exprs=["group_rank(ts_rank(ts_backfill({X}, 60), {d}), {G})",
+               "group_rank(ts_zscore(ts_backfill({X}, 60), {d}), {G})",
+               "group_rank(ts_delta(ts_backfill({X}, 60), {d}), {G})"],
+        windows=[252, 126], groups=["industry", "sector"],
+        neutral=neut, decays=[4, 8], universe="TOP3000",
+    ) for ds, cat, neut in [
+        ("analyst4", "analyst", ["INDUSTRY", "SLOW"]),
+        ("fundamental6", "fundamental", ["INDUSTRY", "SLOW"]),
+        ("model16", "model", ["INDUSTRY", "SUBINDUSTRY"]),
+        ("news12", "news", ["SUBINDUSTRY", "INDUSTRY"]),
+        ("option8", "option", ["MARKET", "SECTOR"]),
+        ("socialmedia12", "socialmedia", ["INDUSTRY", "SUBINDUSTRY"]),
+        ("sentiment1", "sentiment", ["INDUSTRY", "SUBINDUSTRY"]),
+        ("insiders3", "insiders", ["INDUSTRY", "SUBINDUSTRY"]),
+        ("shortinterest2", "shortinterest", ["INDUSTRY"]),
+        ("earnings4", "earnings", ["INDUSTRY"]),
+        ("model26", "model", ["INDUSTRY", "SUBINDUSTRY"]),
+        ("fundamental2", "fundamental", ["INDUSTRY", "SLOW"])]],
+    # EUR and GLB: the most-used dataset of each category (proven signal), same simple templates.
+    *[dict(
+        name=f"sweep_{reg.lower()}", region=reg, category="auto", dataset="AUTO", popular=True,
+        categories=["analyst", "fundamental", "model", "option", "news", "sentiment", "earnings",
+                    "shortinterest", "insiders"],
+        max_alphas=10**9, n_datasets=8, max_fields=12, min_coverage=0.6, keep_neutral=keep,
+        idea="Cross-sectional signal: stocks whose value of this measure is high versus their own history and "
+             "their peers are being re-rated; the relative position predicts returns over the next weeks.",
+        data="The most-used dataset of each category in this region (signal known to exist).",
+        ops="ts_backfill fills gaps; ts_rank / ts_zscore compare with own history; group_rank compares peers.",
+        fieldsets=[],
+        exprs=["group_rank(ts_rank(ts_backfill({X}, 60), {d}), {G})",
+               "group_rank(ts_zscore(ts_backfill({X}, 60), {d}), {G})"],
+        windows=[252, 126], groups=grp, neutral=neut, decays=[4, 8], universe=uni,
+    ) for reg, uni, grp, neut, keep in [
+        ("EUR", "TOP2500", ["industry", "sector"], ["INDUSTRY", "COUNTRY"], False),
+        ("GLB", "TOP3000", ["country", "industry"], ["COUNTRY", "INDUSTRY"], True)]],
 ]
 # Tested and showed no signal (best Sharpe under 0.5 on 2026-12-03). Kept for the record;
 # their results are cached, so moving one back into IDEAS costs no simulations.
@@ -503,3 +550,11 @@ if _os.path.exists(_LLM_FILE):
         IDEAS += _json.load(open(_LLM_FILE))
     except ValueError:
         pass
+
+
+# Paused: weeks of runs, no signal (best Sharpe < 1) or blocked (Japan test). Kept for reference.
+_PAUSED = {"unused_chn", "unused_usa", "unused_asi", "asi_news_shift", "asi_nlp_sentiment", "asi_news85",
+           "asi_page_views", "asi_insider_buying", "asi_behavioral", "asi_sales_alloc", "asi_price_dl",
+           "pead_surprise", "analyst_consensus", "sentiment_trend", "asset_efficiency", "accrual_quality",
+           "eur_low_vol", "asi_low_vol", "asi_reversal", "iv_innovation", "iv_premium_liquid"}
+IDEAS = [i for i in IDEAS if i["name"] not in _PAUSED]

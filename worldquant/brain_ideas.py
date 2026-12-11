@@ -33,7 +33,7 @@ import os
 import re
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 
@@ -187,6 +187,7 @@ class Engine:
         self.brain, self.ideas, self.max_sims = brain, {i["name"]: i for i in ideas}, max_sims
         self.cache = json.load(open(CACHE_FILE)) if os.path.exists(CACHE_FILE) else {}
         self.queue, self.queued, self.bad_lines = deque(), set(), set()
+        self.idea_errors, self.bad_ideas = Counter(), set()
         self.check_wait, self.check_times, self.checked = deque(), deque(), set()
         self.sent, self.remaining, self.finalists, self.best = 0, None, [], {}
         self.check_done = json.load(open(CHECKS_FILE)) if os.path.exists(CHECKS_FILE) else {}
@@ -198,7 +199,8 @@ class Engine:
     # ---------- queueing ----------
     def enqueue(self, c):
         k = key(c)
-        if c["line"] in self.bad_lines or c["line"][:2] in self.bad_lines or k in self.queued:
+        if (c["line"] in self.bad_lines or c["line"][:2] in self.bad_lines or k in self.queued
+                or c["idea"] in self.bad_ideas):
             return
         self.queued.add(k)
         if k in self.cache:                     # simulated before: reuse, don't spend a simulation
@@ -221,7 +223,7 @@ class Engine:
             if len(page) < 50:
                 break
             params["offset"] += 50
-        rows = [f for f in rows if f.get("type") in ("MATRIX", "VECTOR") and (f.get("coverage") or 0) >= 0.2]
+        rows = [f for f in rows if f.get("type") in ("MATRIX", "VECTOR") and (f.get("coverage") or 0) >= idea.get("min_coverage", 0.2)]
         expr = lambda f: f["id"] if f.get("type") == "MATRIX" else f"vec_avg({f['id']})"
         if idea.get("fast_d1"):
             # Fast D1 docs: delta between the overnight (_fast_d1) field and its regular D1 twin
@@ -257,9 +259,22 @@ class Engine:
             if len(page) < 50 or params["offset"] > 1000:
                 break
             params["offset"] += 50
+        cats = idea.get("categories")
         sets = [d for d in sets if (d.get("alphaCount") or 0) < idea.get("max_alphas", 1000)
-                and (d.get("category") or {}).get("id") not in ("pv", "imbalance")]
-        sets.sort(key=lambda d: (-(d.get("valueScore") or 0), d.get("alphaCount") or 0))
+                and (d.get("alphaCount") or 0) >= idea.get("min_alphas", 0)
+                and (d.get("category") or {}).get("id") not in ("pv", "imbalance")
+                and (not cats or (d.get("category") or {}).get("id") in cats)]
+        if idea.get("popular"):     # proven datasets: many alphas exist, so signals are known to be there
+            sets.sort(key=lambda d: -(d.get("alphaCount") or 0))
+            seen, picked = set(), []
+            for d in sets:          # one dataset per category first = more pyramids
+                cat = (d.get("category") or {}).get("id")
+                if cat not in seen:
+                    seen.add(cat)
+                    picked.append(d)
+            sets = picked + [d for d in sets if d not in picked]
+        else:
+            sets.sort(key=lambda d: (-(d.get("valueScore") or 0), d.get("alphaCount") or 0))
         out = []
         for d in sets[:idea.get("n_datasets", 8)]:
             cat = (d.get("category") or {}).get("id", idea["category"])
@@ -297,11 +312,18 @@ class Engine:
 
     # ---------- simulation ----------
     def take_batch(self):
+        while self.queue and self.queue[0]["idea"] in self.bad_ideas:
+            self.queue.popleft()                # idea gave up after repeated errors: don't waste sims
+        if not self.queue:
+            return []
         first = self.queue.popleft()
         batch, rest = [first], deque()
         while self.queue and len(batch) < BATCH:
             c = self.queue.popleft()
-            (batch if c["region"] == first["region"] else rest).append(c)
+            if c["idea"] in self.bad_ideas:
+                continue
+            same = c["region"] == first["region"] and c.get("delay", 1) == first.get("delay", 1)
+            (batch if same else rest).append(c)
         self.queue.extendleft(reversed(rest))
         return batch
 
@@ -370,6 +392,10 @@ class Engine:
                 self.bad_lines.add(c["line"])
                 err += "  -> this implementation is skipped"
             self.n_errors += 1
+            self.idea_errors[c["idea"]] += 1
+            if self.idea_errors[c["idea"]] >= 3 and c["idea"] not in self.bad_ideas:
+                self.bad_ideas.add(c["idea"])
+                err += "  -> 3 errors: idea skipped for this run"
             log(f"  ERROR {c['idea']}: {err}")
             return
         say = (lambda m: None) if cached else log    # results from earlier runs: no repeat lines
@@ -545,6 +571,8 @@ class Engine:
                 quota_ok = self.remaining is None or self.remaining > QUOTA_FLOOR
                 while self.queue and len(running) < MULTI and self.sent < self.max_sims and quota_ok:
                     batch = self.take_batch()
+                    if not batch:
+                        break
                     self.sent += len(batch)
                     running[sims.submit(self.run_batch, batch)] = batch
                 now = time.time()

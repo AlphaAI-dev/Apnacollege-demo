@@ -2,10 +2,10 @@
 """
 One command a day:  python3 daily.py
 
-  1. Simulates (default 450/day = 3,150/week, above the 2,500/week target), split by priority:
-       China competition (CAC 2026)   40%
-       ASI themes (Power Pool, Crowding/RAM x2-x3)   30%
-       everything else (USA, EUR, unused fields)   30%
+  1. Simulates (default 2,500/day; BRAIN allows 5,000), split by priority:
+       USA (Power Pool / ATOM sweeps over proven datasets + hand ideas)   50%
+       EUR + GLB + ASI                                                    30%
+       China competition (CAC 2026)                                       20%
   2. Picks today's best 4 alphas (the Daily Limit that counts for pay), one per pyramid first.
   3. Reads your submitted alphas from BRAIN and writes results/dashboard.html, then opens it:
      today's target, weekly simulations, 100-alpha progress, submission days, pyramids,
@@ -80,9 +80,10 @@ def to_et(ts):
 
 
 def simulate(brain, budget):
-    groups = [("China competition (CAC 2026)", [i for i in IDEAS if i["region"] == "CHN"], 0.4),
-              ("ASI themes", [i for i in IDEAS if i["region"] == "ASI"], 0.3),
-              ("USA / EUR / other", [i for i in IDEAS if i["region"] not in ("CHN", "ASI")], 0.3)]
+    # Most budget where submissions come from: USA sweeps + hand ideas, then EUR/GLB, then China.
+    groups = [("USA (Power Pool / ATOM / pyramids)", [i for i in IDEAS if i["region"] == "USA"], 0.5),
+              ("EUR + GLB + ASI", [i for i in IDEAS if i["region"] in ("EUR", "GLB", "ASI")], 0.3),
+              ("China competition (CAC 2026)", [i for i in IDEAS if i["region"] == "CHN"], 0.2)]
     finalists = []
     for title, ideas, share in groups:
         if not ideas:
@@ -312,7 +313,7 @@ th{{color:var(--mute);font-weight:500}} a{{color:var(--acc)}} .chip{{display:inl
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--budget", type=int, default=450, help="simulations today (default 450 = 3,150/week)")
+    ap.add_argument("--budget", type=int, default=2500, help="simulations today (default 2500; BRAIN allows 5000/day)")
     ap.add_argument("--dashboard", action="store_true", help="only rebuild the dashboard")
     args = ap.parse_args()
     os.makedirs(bi.RESULTS, exist_ok=True)
