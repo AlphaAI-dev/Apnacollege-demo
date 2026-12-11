@@ -53,6 +53,16 @@ MULTI, BATCH = 8, 10            # consultant limit: 8 multi-simulations x 10 alp
 PROBE_SHARPE = 1.0              # signal a probe needs before its idea is explored
 PP_SHARPE, PP_OPS, PP_FIELDS = 1.0, 8, 3
 PP_REGIONS = {"USA", "EUR", "ASI", "GLB"}
+NO_FLIP = {"CHN", "KOR", "TWN"}  # short-selling limits: -1 * alpha is NOT the opposite bet there (BRAIN docs)
+# BRAIN Learn "Neutralization": recommended settings neutralization per dataset category
+NEUT_BY_CATEGORY = {
+    "fundamental": ["INDUSTRY"], "analyst": ["INDUSTRY"], "earnings": ["INDUSTRY"],
+    "shortinterest": ["INDUSTRY"], "news": ["SUBINDUSTRY"], "option": ["MARKET", "SECTOR"],
+    "pv": ["MARKET", "SECTOR"], "socialmedia": ["INDUSTRY", "SUBINDUSTRY"],
+    "insiders": ["INDUSTRY", "SUBINDUSTRY"], "sentiment": ["INDUSTRY", "SUBINDUSTRY"],
+    "institutions": ["SECTOR", "INDUSTRY"], "macro": ["MARKET", "SECTOR", "INDUSTRY"],
+    "model": ["INDUSTRY", "SUBINDUSTRY", "SECTOR"],
+}
 CHN_MAX_TURNOVER = 15            # China Sharpe is cost-dominated above this (signals lose both ways)       # Power Pool exists only in these regions   # Power Pool: Sharpe >= 1.0, <= 8 operators, <= 3 fields
 
 
@@ -212,6 +222,18 @@ class Engine:
                 break
             params["offset"] += 50
         rows = [f for f in rows if f.get("type") in ("MATRIX", "VECTOR") and (f.get("coverage") or 0) >= 0.2]
+        expr = lambda f: f["id"] if f.get("type") == "MATRIX" else f"vec_avg({f['id']})"
+        if idea.get("fast_d1"):
+            # Fast D1 docs: delta between the overnight (_fast_d1) field and its regular D1 twin
+            base = {f["id"]: f for f in rows if not f["id"].endswith("_fast_d1")}
+            pairs = [(f, base[f["id"][:-8]]) for f in rows
+                     if f["id"].endswith("_fast_d1") and f["id"][:-8] in base]
+            pairs.sort(key=lambda p: -(p[0].get("coverage") or 0))
+            pairs = pairs[:idea.get("max_fields", 8)]
+            idea["fieldsets"] = [{"X": expr(a), "Y": expr(b)} for a, b in pairs]
+            idea["field_desc"] = {expr(a): (a.get("description") or "").strip() for a, _ in pairs}
+            log(f"  {idea['name']}: {len(pairs)} fast_d1 / D1 field pairs in {idea['dataset']}")
+            return
         if idea.get("unused_only"):     # webinar: single-dataset Alphas on unused fields earn 3X and are uncrowded
             rows = [f for f in rows if not f.get("alphaCount")]
         rows.sort(key=lambda f: (f.get("type") != "MATRIX", -(f.get("coverage") or 0)))
@@ -240,7 +262,9 @@ class Engine:
         sets.sort(key=lambda d: (-(d.get("valueScore") or 0), d.get("alphaCount") or 0))
         out = []
         for d in sets[:idea.get("n_datasets", 8)]:
-            sub = dict(idea, name=f"{idea['name']}:{d['id']}", dataset=d["id"],
+            cat = (d.get("category") or {}).get("id", idea["category"])
+            neut = idea["neutral"] if idea.get("keep_neutral") else NEUT_BY_CATEGORY.get(cat, idea["neutral"])
+            sub = dict(idea, name=f"{idea['name']}:{d['id']}", dataset=d["id"], neutral=neut,
                        category=(d.get("category") or {}).get("id", idea["category"]),
                        idea=f"{idea['idea']} Dataset: {d.get('name')} ({d['id']}). {(d.get('description') or '')[:200]}",
                        data=f"{d['id']} - {d.get('name')}: {(d.get('description') or '')[:200]}")
@@ -375,6 +399,9 @@ class Engine:
         elif c["stage"] == 1:
             if s >= PROBE_SHARPE:
                 self.explore(c, 1)
+            elif s <= -PROBE_SHARPE and c["region"] in NO_FLIP:
+                say(f"    {c['idea']}: Sharpe {s} - negative, but flipping does not work in {c['region']} "
+                    "(short-selling limits); dropped.")
             elif s <= -PROBE_SHARPE:
                 say(f"    {c['idea']}: works in REVERSE (Sharpe {s}); exploring the flipped version - "
                     "check the reversed story still makes economic sense before submitting.")

@@ -60,7 +60,7 @@ IDEAS = [
         exprs=["group_rank(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {G})",
                "group_rank(ts_mean(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {d}), {G})"],
         windows=[5, 20], groups=["subindustry", "industry"],
-        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP3000",
+        neutral=["MARKET", "SECTOR", "SLOW"], decays=[4, 8], universe="TOP3000",
     ),
     dict(
         name="call_put_liquid", region="USA", category="option",
@@ -75,7 +75,7 @@ IDEAS = [
                    {"X": "implied_volatility_call_30", "Y": "implied_volatility_put_30"}],
         exprs=["group_rank(ts_mean(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {d}), {G})"],
         windows=[5, 20], groups=["subindustry", "industry"],
-        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP1000",
+        neutral=["MARKET", "SECTOR", "SLOW"], decays=[4, 8], universe="TOP1000",
     ),
     dict(
         name="iv_innovation", region="USA", category="option",
@@ -88,7 +88,7 @@ IDEAS = [
         fieldsets=[{"X": "implied_volatility_call_120", "Y": "implied_volatility_put_120"}],
         exprs=["group_rank(ts_delta(ts_backfill({X}, 5), {d}) - ts_delta(ts_backfill({Y}, 5), {d}), {G})"],
         windows=[20, 60], groups=["subindustry", "industry"],
-        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[4, 8], universe="TOP3000",
+        neutral=["MARKET", "SECTOR", "SLOW"], decays=[4, 8], universe="TOP3000",
     ),
     # ---------- ASI (Power Pool thematic is ASI; Max Trade is switched on automatically) ----------
     dict(
@@ -369,6 +369,44 @@ IDEAS = [
         windows=[20, 60], groups=["industry", "sector"],
         neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[6, 10], universe="TOP2500",
     ),
+    # Fast D1 (USA): overnight news/options/social data arrive before today's open. The change between the
+    # _fast_d1 field and its regular D1 twin is the overnight information shock (docs: lower prod-correlation).
+    *[dict(
+        name=f"fastd1_{ds}", region="USA", category=cat, dataset=ds, fast_d1=True, max_fields=8,
+        idea=f"Overnight information shock ({ds}): news, option activity and social chatter that arrive between "
+             "yesterday's close and today's open move prices at the open; the jump from the regular D1 value to "
+             "the Fast D1 value measures that new information before most investors trade on it.",
+        data=f"{ds}: each _fast_d1 field is the same measure as its D1 twin but updated at today's open; their "
+             "difference isolates what changed overnight.",
+        ops="ts_backfill fills gaps; the difference is the overnight change; ts_mean over a few days smooths noise; "
+            "group_rank compares peers so the bet is stock-specific.",
+        fieldsets=[],
+        exprs=["group_rank(ts_mean(ts_backfill({X}, 5) - ts_backfill({Y}, 5), {d}), {G})"],
+        windows=[3, 10], groups=["subindustry", "industry"],
+        neutral=neut, decays=[2, 4], universe="TOP3000",
+    ) for ds, cat, neut in [("news21", "news", ["SUBINDUSTRY"]),
+                            ("news46", "news", ["SUBINDUSTRY"]),
+                            ("option24", "option", ["MARKET", "SECTOR"]),
+                            ("socialmedia12", "socialmedia", ["INDUSTRY", "SUBINDUSTRY"]),
+                            ("earningscall_sentiment", "other", ["INDUSTRY", "SUBINDUSTRY"])]],
+    # China datasets recommended by BRAIN Learn (CHN region page); slow templates because China costs are high.
+    *[dict(
+        name=f"chn_{ds}", region="CHN", category=cat, dataset=ds, max_fields=6,
+        idea=f"China A-shares, {ds} ({cat}): slow-moving fundamental, analyst and model information is absorbed "
+             "gradually by a retail-heavy market; ranking stocks on its smoothed level and on its position "
+             "versus the past year earns a premium after China's high trading costs.",
+        data=f"{ds} is one of the datasets BRAIN recommends for CHN TOP2000U research.",
+        ops="ts_backfill carries sparse reports forward; ts_mean / ts_rank over long windows keep turnover low; "
+            "group_rank compares peers.",
+        fieldsets=[],
+        exprs=["group_rank(ts_mean(ts_backfill({X}, 60), {d}), {G})",
+               "group_rank(ts_rank(ts_backfill({X}, 60), 250), {G})"],
+        windows=[60, 120], groups=["industry", "sector"],
+        neutral=["SUBINDUSTRY", "INDUSTRY", "SLOW"], decays=[10, 15], universe="TOP2000U",
+    ) for ds, cat in [("model26", "model"), ("model53", "model"), ("model14", "model"), ("model25", "model"),
+                      ("model31", "model"), ("model122", "model"), ("fundamental5", "fundamental"),
+                      ("fundamental17", "fundamental"), ("fundamental27", "fundamental"),
+                      ("analyst14", "analyst"), ("analyst17", "analyst")]],
 ]
 # Tested and showed no signal (best Sharpe under 0.5 on 2026-12-03). Kept for the record;
 # their results are cached, so moving one back into IDEAS costs no simulations.
