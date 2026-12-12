@@ -53,6 +53,7 @@ MULTI, BATCH = 8, 10            # consultant limit: 8 multi-simulations x 10 alp
 PROBE_SHARPE = 1.0              # signal a probe needs before its idea is explored
 PP_SHARPE, PP_OPS, PP_FIELDS = 1.0, 8, 3
 PP_REGIONS = {"USA", "EUR", "ASI", "GLB"}
+RISK_NEUT_REGIONS = {"USA", "EUR", "ASI", "GLB", "CHN"}
 NO_FLIP = {"CHN", "KOR", "TWN"}  # short-selling limits: -1 * alpha is NOT the opposite bet there (BRAIN docs)
 # BRAIN Learn "Neutralization": recommended settings neutralization per dataset category
 NEUT_BY_CATEGORY = {
@@ -432,10 +433,17 @@ class Engine:
         elif c["stage"] == 1:
             if s >= PROBE_SHARPE:
                 self.explore(c, 1)
-                if any("SUB_UNIVERSE" in x for x in fails) and SMALLER.get(c["universe"]):
-                    say(f"    fails the sub-universe test: also trying it on {SMALLER[c['universe']]} "
-                        "(liquid stocks only, a valid submission universe).")
-                    self.explore(c, 1, universe=SMALLER[c["universe"]])
+                if c["region"] in RISK_NEUT_REGIONS:   # risk-neutralized versions: often higher Sharpe, lower prod-corr
+                    for rn in ("STATISTICAL", "SLOW_AND_FAST"):
+                        self.enqueue(dict(c, neut=rn, stage=2))
+                if any("SUB_UNIVERSE" in x for x in fails):
+                    if SMALLER.get(c["universe"]):
+                        say(f"    fails the sub-universe test: also trying it on {SMALLER[c['universe']]} "
+                            "and with a large-cap tilt (* rank(cap)).")
+                        self.explore(c, 1, universe=SMALLER[c["universe"]])
+                    if count_ops(c["code"]) <= 6:
+                        self.enqueue(dict(c, code=f"({c['code']}) * rank(cap)", stage=2,
+                                          fields=sorted(set(c["fields"]) | {"cap"})))
             elif s <= -PROBE_SHARPE and c["region"] in NO_FLIP:
                 say(f"    {c['idea']}: Sharpe {s} - negative, but flipping does not work in {c['region']} "
                     "(short-selling limits); dropped.")
@@ -563,7 +571,9 @@ class Engine:
         except Exception:
             prod = None
         block += f"Prod-correlation (uniqueness; lower = higher value factor): {prod}\n"
-        self.finalists.append((c["idea"], row["sharpe"], block, pyramid, prod))
+        self.finalists.append((c["idea"], row["sharpe"], block, pyramid, prod,
+                               dict(alpha_id=row["alpha_id"], region=c["region"], neut=c["neut"],
+                                    universe=c["universe"], kind=entry.get("kind"), delay=c.get("delay", 1))))
         self.meta.setdefault(row["alpha_id"], {}).update(prod_corr=prod, kind=entry.get("kind"))
         with open(FINAL_FILE, "a") as f:
             f.write(block + "\n")
@@ -656,7 +666,7 @@ class Engine:
         if picks:
             log(f"\n=== SUBMIT THESE {len(picks)} (daily quota {DAILY_QUOTA}; one per pyramid first; "
                 "Sharpe under 1.2 marked WEAK) ===\n")
-            for name, sharpe, block, pyramid, _ in picks:
+            for name, sharpe, block, pyramid, *_ in picks:
                 log(f"[{pyramid}]{'  WEAK - submit only if nothing better' if sharpe < 1.2 else ''}\n{block}")
         if not self.finalists:
             log("None yet. Ideas with best Sharpe under 1.0 have no signal: replace them in ideas.py.\n"

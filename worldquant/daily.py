@@ -43,6 +43,7 @@ from brain_search import API, PLATFORM, Brain, credentials
 from ideas import IDEAS
 
 DASHBOARD = f"{bi.RESULTS}/dashboard.html"
+PICKS_FILE = f"{bi.RESULTS}/picks.json"
 esc = html.escape
 EARNINGS = f"{bi.RESULTS}/earnings.json"
 CONSULTANT_SINCE = "2026-11-27"            # first consultant base payment; Genius counts from here
@@ -95,19 +96,46 @@ def simulate(brain, budget):
     return finalists
 
 
+def _info(f):
+    return f[5] if len(f) > 5 else {}
+
+
+# One pick per criterion each day (first 4 submitted count for base pay; the rest still build
+# pyramids, competitions and Genius). Order = priority when fewer alphas are available.
+CRITERIA = [
+    ("Power Pool (leaderboard + easy quota)", lambda f: _info(f).get("kind") == "powerpool"),
+    ("AQP Dec 2026: USA, prod-corr < 0.6", lambda f: _info(f).get("region") == "USA"
+        and f[4] is not None and f[4] < 0.6),
+    ("China competition (CHN)", lambda f: _info(f).get("region") == "CHN"),
+    ("ASI theme x2 (Crowding / RAM neutralization)", lambda f: _info(f).get("region") == "ASI"
+        and _info(f).get("neut") in ("CROWDING", "REVERSION_AND_MOMENTUM")),
+    ("Regular alpha, low prod-corr (value factor)", lambda f: _info(f).get("kind") == "regular"),
+    ("New pyramid (category not picked yet)", lambda f: True),
+]
+DAILY_TARGET = 6
+
+
 def pick_today(finalists):
     best = {}
     for f in sorted(finalists, key=lambda f: -f[1]):
         best.setdefault(f[0], f)
-    ranked = sorted(best.values(), key=lambda f: (f[1] < 1.2, (f[4] if f[4] is not None else 0.7) >= 0.7, -f[1]))
-    picks, seen = [], set()
-    for f in ranked:                       # one per pyramid first (diversity = value factor)
-        if f[3] not in seen and len(picks) < DAILY_LIMIT:
-            picks.append(f)
-            seen.add(f[3])
-    for f in ranked:
-        if f not in picks and len(picks) < DAILY_LIMIT:
-            picks.append(f)
+    ranked = sorted(best.values(), key=lambda f: ((f[4] if f[4] is not None else 0.7) >= 0.7, -f[1]))
+    picks, used_pyr = [], set()
+    for name, test in CRITERIA:
+        for f in ranked:
+            if f in [p for _, p in picks] or not test(f):
+                continue
+            if name.startswith("New pyramid") and f[3] in used_pyr:
+                continue
+            picks.append((name, f))
+            used_pyr.add(f[3])
+            break
+    for f in ranked:                                   # fill up to the target, new pyramids first
+        if len(picks) >= DAILY_TARGET:
+            break
+        if f not in [p for _, p in picks] and f[3] not in used_pyr:
+            picks.append(("Extra (new pyramid)", f))
+            used_pyr.add(f[3])
     return picks
 
 
@@ -239,11 +267,13 @@ def build_dashboard(subs, picks, sims, official=""):
     paid = sum(p.get("usd", 0) for p in pays)
     esc = html.escape
 
+    picked = {name for name, _ in picks}
     picks_html = "".join(
-        f'<tr><td>{esc(f[3])}</td><td><a href="{PLATFORM}/alpha/{m.group(1)}" target="_blank">{m.group(1)}</a></td>'
-        f'<td>{f[1]}</td><td>{f[4] if f[4] is not None else "-"}</td><td>{esc(f[0])}</td></tr>'
-        for f in picks for m in [re.search(r"alpha/(\w+)", f[2])] if m) or \
-        '<tr><td colspan="5">No finalist today yet - run again later or add ideas (see "What failed").</td></tr>'
+        f'<tr><td>{esc(name)}</td><td>{esc(f[3])}</td><td><a href="{PLATFORM}/alpha/{m.group(1)}" target="_blank">'
+        f'{m.group(1)}</a></td><td>{f[1]}</td><td>{f[4] if f[4] is not None else "-"}</td><td>{esc(f[0])}</td></tr>'
+        for name, f in picks for m in [re.search(r"alpha/(\w+)", f[2])] if m)
+    picks_html += "".join(f'<tr><td>{esc(n)}</td><td colspan="5"><b>missing today</b> - no passing alpha yet</td></tr>'
+                          for n, _ in CRITERIA if n not in picked)
     subs_html = "".join(
         f'<tr><td>{s["day"]}</td><td><a href="{PLATFORM}/alpha/{s["id"]}" target="_blank">{s["id"]}</a></td>'
         f'<td>{esc(s["pyramid"])}</td><td>{esc(s["kind"])}</td><td>{s["sharpe"]}</td><td>{s["fitness"]}</td>'
@@ -283,8 +313,8 @@ th{{color:var(--mute);font-weight:500}} a{{color:var(--acc)}} .chip{{display:inl
 <div class="card">{bar(len(quarter), EXPERT_SIGNALS, "Genius signals this quarter (Expert)")}</div>
 <div class="card">{bar(len(complete), EXPERT_PYRAMIDS, "Completed pyramids this quarter (3 alphas each)")}</div>
 </div>
-<div class="card"><h2>Today's picks (submit after Check Submission; max {DAILY_LIMIT})</h2><div class="scroll"><table>
-<tr><th>Pyramid</th><th>Alpha</th><th>Sharpe</th><th>Prod corr</th><th>Idea</th></tr>{picks_html}</table></div>
+<div class="card"><h2>Today's plan: one alpha per criterion ({len(picks)}/{DAILY_TARGET}; first {DAILY_LIMIT} count for pay)</h2><div class="scroll"><table>
+<tr><th>Criterion</th><th>Pyramid</th><th>Alpha</th><th>Sharpe</th><th>Prod corr</th><th>Idea</th></tr>{picks_html}</table></div>
 <div class="note">Each pick needs: Check Submission clean &middot; Power Pool: tag PowerPoolSelected + description &middot; CHN picks are regular alphas for the China competition (10 needed by Jan 3).</div></div>
 <div class="card"><h2>Closest to passing (last 7 days, best per idea)</h2><div class="scroll"><table>
 <tr><th>Idea</th><th>Alpha</th><th>Sharpe</th><th>Fitness</th><th>Turnover</th><th>Still failing</th></tr>{near_html}</table></div>
@@ -322,9 +352,14 @@ def main():
     if not args.dashboard:
         picks = pick_today(simulate(brain, args.budget))
         if picks:
-            bi.log(f"\n=== TODAY'S {len(picks)} PICKS (one per pyramid first) ===")
-            for f in picks:
-                bi.log(f"[{f[3]}]\n{f[2]}")
+            bi.log(f"\n=== TODAY'S {len(picks)} PICKS (one per criterion; first 4 submitted count for pay) ===")
+            for name, f in picks:
+                bi.log(f"[{name} | {f[3]}]\n{f[2]}")
+        saved = json.load(open(PICKS_FILE)) if os.path.exists(PICKS_FILE) else {}
+        saved[et_today().isoformat()] = [[name, list(f)] for name, f in picks]
+        json.dump(saved, open(PICKS_FILE, "w"))
+    elif os.path.exists(PICKS_FILE):      # dashboard only: show today's saved picks
+        picks = [(n, tuple(f)) for n, f in json.load(open(PICKS_FILE)).get(et_today().isoformat(), [])]
     meta = json.load(open(bi.META_FILE)) if os.path.exists(bi.META_FILE) else {}
     subs = [describe(a, meta) for a in submitted(brain)]
     path = build_dashboard(subs, picks, sims_by_day(), official_pyramids(brain))

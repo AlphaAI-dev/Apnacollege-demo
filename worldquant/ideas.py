@@ -453,7 +453,9 @@ IDEAS = [
         windows=[252, 126], groups=grp, neutral=neut, decays=[4, 8], universe=uni,
     ) for reg, uni, grp, neut, keep in [
         ("EUR", "TOP2500", ["industry", "sector"], ["INDUSTRY", "COUNTRY"], False),
-        ("GLB", "TOP3000", ["country", "industry"], ["COUNTRY", "INDUSTRY"], True)]],
+        ("GLB", "TOP3000", ["country", "industry"], ["COUNTRY", "INDUSTRY"], True),
+        # ASI theme x2: Crowding / RAM neutralization (Max Trade is switched on automatically for ASI)
+        ("ASI", "MINVOL1M", ["industry", "sector"], ["CROWDING", "REVERSION_AND_MOMENTUM"], True)]],
 ]
 # Tested and showed no signal (best Sharpe under 0.5 on 2026-12-03). Kept for the record;
 # their results are cached, so moving one back into IDEAS costs no simulations.
