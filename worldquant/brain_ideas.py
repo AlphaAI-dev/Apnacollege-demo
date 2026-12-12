@@ -64,7 +64,7 @@ NEUT_BY_CATEGORY = {
     "institutions": ["SECTOR", "INDUSTRY"], "macro": ["MARKET", "SECTOR", "INDUSTRY"],
     "model": ["INDUSTRY", "SUBINDUSTRY", "SECTOR"],
 }
-CHN_MAX_TURNOVER = 15            # China Sharpe is cost-dominated above this (signals lose both ways)       # Power Pool exists only in these regions   # Power Pool: Sharpe >= 1.0, <= 8 operators, <= 3 fields
+CHN_MAX_TURNOVER = 30            # above this China costs dominate: do not spend variations on it
 
 
 def pp_blocking(fails):
@@ -461,7 +461,7 @@ class Engine:
         d0 = c.get("delay", 1) == 0                       # Delay-0 cutoffs: Sharpe 2.69, fitness 1.5
         reg_ok = s >= (2.69 if d0 else SHARPE_MIN) and f >= (1.5 if d0 else FITNESS_MIN) and not fails
         if c["region"] == "CHN":   # China: Sharpe >= 2.08 / returns >= 8% (D1), 3.5 / 12% (D0); no Power Pool
-            reg_ok = (not costly and s >= (3.5 if d0 else 2.08) and (row.get("returns") or 0) >= (12 if d0 else 8)
+            reg_ok = (s >= (3.5 if d0 else 2.08) and (row.get("returns") or 0) >= (12 if d0 else 8)
                       and f >= (1.5 if d0 else 1.0) and not fails)
         # Webinar (Dec 2026): after costs, Sharpe turns negative above 20% turnover (ASI) - keep it low;
         # and drop alphas whose Sharpe falls 60%+ under investability constraints.
