@@ -225,7 +225,8 @@ class Engine:
             if len(page) < 50:
                 break
             params["offset"] += 50
-        rows = [f for f in rows if f.get("type") in ("MATRIX", "VECTOR") and (f.get("coverage") or 0) >= idea.get("min_coverage", 0.2)]
+        rows = [f for f in rows if f.get("type") in ("MATRIX", "VECTOR") and (f.get("coverage") or 0) >= idea.get("min_coverage", 0.2)
+                and (f.get("dateCoverage") is None or f["dateCoverage"] >= 0.8)]   # need ~10 years of history
         expr = lambda f: f["id"] if f.get("type") == "MATRIX" else f"vec_avg({f['id']})"
         if idea.get("fast_d1"):
             # Fast D1 docs: delta between the overnight (_fast_d1) field and its regular D1 twin
@@ -425,8 +426,13 @@ class Engine:
         fp = (c["idea"], c["sign"], s, f, row.get("turnover"))
         duplicate = c["stage"] == 1 and fp in self.fingerprints
         self.fingerprints.add(fp)
-        if duplicate:
-            say("    same result as another field (duplicate data) - not explored again.")
+        short_history = any("DURATION" in x for x in fails)
+        if short_history:
+            self.bad_lines.add(c["line"][:2])
+            say("    data history too short (BRAIN needs 500+ days) - this field is skipped.")
+        if duplicate or short_history:
+            if duplicate:
+                say("    same result as another field (duplicate data) - not explored again.")
         elif c["stage"] == 1 and costly and abs(s) >= PROBE_SHARPE:
             say(f"    {c['idea']}: turnover {row.get('turnover')}% is too high for China's costs (negative both "
                 "ways) - not explored; slower versions are tested instead.")
