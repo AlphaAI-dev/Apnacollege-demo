@@ -188,6 +188,7 @@ class Engine:
         self.cache = json.load(open(CACHE_FILE)) if os.path.exists(CACHE_FILE) else {}
         self.queue, self.queued, self.bad_lines = deque(), set(), set()
         self.idea_errors, self.bad_ideas = Counter(), set()
+        self.fingerprints = set()     # (idea, sharpe, fitness, turnover): same data under another field name
         self.check_wait, self.check_times, self.checked = deque(), deque(), set()
         self.sent, self.remaining, self.finalists, self.best = 0, None, [], {}
         self.check_done = json.load(open(CHECKS_FILE)) if os.path.exists(CHECKS_FILE) else {}
@@ -300,15 +301,16 @@ class Engine:
                 self.enqueue(make(idea, fi, ei, idea["windows"][0], idea["groups"][0],
                                   idea["neutral"][0], idea["decays"][0]))
 
-    def explore(self, c, sign):
+    def explore(self, c, sign, universe=None):
         idea = self.ideas[c["idea"]]
         base = (c["d"], c["grp"], c["neut"], c["decay"])
         combos = list(itertools.product(idea["windows"], idea["groups"], idea["neutral"], idea["decays"]))
         combos.sort(key=lambda x: sum(a != b for a, b in zip(x, base)))   # one change at a time first
-        for d, grp, neut, decay in combos[:MAX_VARIANTS]:
-            if sign > 0 and (d, grp, neut, decay) == base:
+        for d, grp, neut, decay in combos[:8 if universe else MAX_VARIANTS]:
+            if sign > 0 and (d, grp, neut, decay) == base and not universe:
                 continue
-            self.enqueue(make(idea, c["fi"], c["ei"], d, grp, neut, decay, sign=sign, stage=2))
+            self.enqueue(make(idea, c["fi"], c["ei"], d, grp, neut, decay, sign=sign, stage=2,
+                              universe=universe))
 
     # ---------- simulation ----------
     def take_batch(self):
@@ -419,12 +421,21 @@ class Engine:
             self.best[c["idea"]] = (s, row["alpha_id"])
 
         costly = c["region"] == "CHN" and (row.get("turnover") or 0) > CHN_MAX_TURNOVER
-        if c["stage"] == 1 and costly and abs(s) >= PROBE_SHARPE:
+        fp = (c["idea"], c["sign"], s, f, row.get("turnover"))
+        duplicate = c["stage"] == 1 and fp in self.fingerprints
+        self.fingerprints.add(fp)
+        if duplicate:
+            say("    same result as another field (duplicate data) - not explored again.")
+        elif c["stage"] == 1 and costly and abs(s) >= PROBE_SHARPE:
             say(f"    {c['idea']}: turnover {row.get('turnover')}% is too high for China's costs (negative both "
                 "ways) - not explored; slower versions are tested instead.")
         elif c["stage"] == 1:
             if s >= PROBE_SHARPE:
                 self.explore(c, 1)
+                if any("SUB_UNIVERSE" in x for x in fails) and SMALLER.get(c["universe"]):
+                    say(f"    fails the sub-universe test: also trying it on {SMALLER[c['universe']]} "
+                        "(liquid stocks only, a valid submission universe).")
+                    self.explore(c, 1, universe=SMALLER[c["universe"]])
             elif s <= -PROBE_SHARPE and c["region"] in NO_FLIP:
                 say(f"    {c['idea']}: Sharpe {s} - negative, but flipping does not work in {c['region']} "
                     "(short-selling limits); dropped.")
