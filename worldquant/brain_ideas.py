@@ -226,7 +226,8 @@ class Engine:
                 break
             params["offset"] += 50
         rows = [f for f in rows if f.get("type") in ("MATRIX", "VECTOR") and (f.get("coverage") or 0) >= idea.get("min_coverage", 0.2)
-                and (f.get("dateCoverage") is None or f["dateCoverage"] >= 0.8)]   # need ~10 years of history
+                and (f.get("dateCoverage") is None or f["dateCoverage"] >= 0.8)    # need ~10 years of history
+                and not re.search(r"(_name|_id|_date|_code|isin|cusip|sedol|ticker|timestamp)$", f["id"])]
         expr = lambda f: f["id"] if f.get("type") == "MATRIX" else f"vec_avg({f['id']})"
         if idea.get("fast_d1"):
             # Fast D1 docs: delta between the overnight (_fast_d1) field and its regular D1 twin
