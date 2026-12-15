@@ -482,13 +482,8 @@ class Engine:
         if wanted and row["alpha_id"] not in self.checked:
             self.checked.add(row["alpha_id"])
             entry = dict(c=c, row=row, kind="regular" if reg_ok else "powerpool")
-            small = SMALLER.get(c["universe"])
-            if small:
-                idea = self.ideas[c["idea"]]
-                self.enqueue(make(idea, c["fi"], c["ei"], c["d"], c["grp"], c["neut"], c["decay"],
-                                  sign=c["sign"], universe=small, stage=3, parent=entry))
-            else:
-                self.queue_check(entry)
+            # BRAIN's own sub-universe test already passed: send straight to Check.
+            self.queue_check(entry)
         elif s >= 1.0 and fails and not wanted:
             say(f"    near miss ({' '.join(fails)}): see the Learn notes on that test")
 
