@@ -407,6 +407,26 @@ IDEAS = [
                       ("model31", "model"), ("model122", "model"), ("fundamental5", "fundamental"),
                       ("fundamental17", "fundamental"), ("fundamental27", "fundamental"),
                       ("analyst14", "analyst"), ("analyst17", "analyst")]],
+    # AMR Delay 0 (TOP600): almost no alphas yet (pv1 has 718 vs 2.4M in USA D1) and pyramid multiplier 1.9
+    # for news/sentiment/other - a new, uncrowded pyramid. News arrives during the day and D0 trades it same day.
+    *[dict(
+        name=f"amr_d0_{ds}", region="AMR", delay=0, category=cat, dataset=ds, max_fields=8, min_coverage=0.5,
+        idea=f"Same-day news reaction ({ds}): positive news and sentiment are only partly priced on the day they "
+             "arrive, so stocks with improving news scores keep outperforming peers over the next days "
+             "(Tetlock 2007; Chan 2003). Delay 0 trades the information the same day.",
+        data=f"{ds} ({cat}) scores company news and text; in AMR D0 it is almost unused, so the signal is "
+             "unlikely to be correlated with existing production alphas.",
+        ops="ts_backfill carries the last score over days with no news; ts_mean over a few days smooths noise; "
+            "group_rank compares peers so the bet is stock-specific, not a sector bet.",
+        fieldsets=[],
+        exprs=["group_rank(ts_mean(ts_backfill({X}, 20), {d}), {G})",
+               "group_rank(ts_backfill({X}, 20) - ts_mean(ts_backfill({X}, 20), 60), {G})"],
+        windows=[3, 10], groups=["subindustry", "industry"],
+        neutral=["SUBINDUSTRY", "INDUSTRY"], decays=[2, 4], universe="TOP600",
+    ) for ds, cat in [("finnews_nlp_scores", "other"), ("ai_news_scores", "other"),
+                      ("news_sentiment_nlp", "other"), ("event_sentiment_signals", "other"),
+                      ("other296", "other"), ("news46", "news"), ("news73", "news"),
+                      ("sentiment23", "sentiment"), ("analyst9", "analyst")]],
     # ===== DAILY SUBMISSION ENGINE: proven datasets x simple single-field templates =====
     # BRAIN tutorial method ("repeatedly change data fields with simple operators like rank / ts_rank").
     # Single dataset = ATOM, <=8 ops and 1 field = Power Pool eligible; one dataset per category = pyramids.

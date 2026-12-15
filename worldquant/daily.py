@@ -82,8 +82,9 @@ def to_et(ts):
 
 def simulate(brain, budget):
     # Most budget where submissions come from: USA sweeps + hand ideas, then EUR/GLB, then China.
-    groups = [("USA (Power Pool / ATOM / pyramids)", [i for i in IDEAS if i["region"] == "USA"], 0.5),
+    groups = [("USA (Power Pool / ATOM / pyramids)", [i for i in IDEAS if i["region"] == "USA"], 0.4),
               ("EUR + GLB + ASI", [i for i in IDEAS if i["region"] in ("EUR", "GLB", "ASI")], 0.3),
+              ("AMR Delay 0 (new pyramid, x1.9)", [i for i in IDEAS if i["region"] == "AMR"], 0.1),
               ("China competition (CAC 2026)", [i for i in IDEAS if i["region"] == "CHN"], 0.2)]
     finalists = []
     for title, ideas, share in groups:
