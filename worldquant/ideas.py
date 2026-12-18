@@ -427,6 +427,42 @@ IDEAS = [
                       ("news_sentiment_nlp", "other"), ("event_sentiment_signals", "other"),
                       ("other296", "other"), ("news46", "news"), ("news73", "news"),
                       ("sentiment23", "sentiment"), ("analyst9", "analyst")]],
+    # Classic documented anomalies on price/volume/shares/dividend data (pv1 exists in every region).
+    *[dict(
+        name=f"classic_{reg.lower()}_{key}", region=reg, category="pv", idea=idea, data=data, ops=ops,
+        fieldsets=[fs], exprs=[expr], windows=[0], groups=["industry"],
+        neutral=["INDUSTRY"], decays=[4, 8], universe=uni,
+    ) for reg, uni in [("USA", "TOP3000"), ("EUR", "TOP2500")]
+      for key, fs, expr, idea, data, ops in [
+        ("issuance", {"A": "sharesout"}, "group_rank(-ts_delta(log({A}), 252), {G})",
+         "Firms that issue new shares underperform and firms that buy back shares outperform (Pontiff & Woodgate 2008).",
+         "sharesout is shares outstanding; its one-year log change is net share issuance.",
+         "ts_delta measures the one-year change; the minus sign buys firms that shrink their share count; group_rank compares within industry."),
+        ("div_yield", {"A": "dividend", "B": "close"}, "group_rank(ts_sum({A}, 252) / {B}, {G})",
+         "High dividend-yield stocks earn a value premium over low-yield peers (Fama & French).",
+         "dividend paid over the last year divided by the price is the dividend yield.",
+         "ts_sum totals a year of dividends; dividing by close gives the yield; group_rank compares peers."),
+        ("high52", {"A": "close", "B": "high"}, "group_rank({A} / ts_max({B}, 252), {G})",
+         "Stocks near their 52-week high keep rising because investors anchor on the high and under-react (George & Hwang 2004).",
+         "close and the 52-week high show how near the price is to its yearly peak.",
+         "ts_max finds the yearly high; the ratio measures nearness to it; group_rank compares peers."),
+        ("max_lottery", {"A": "returns"}, "group_rank(-ts_max({A}, 21), {G})",
+         "Lottery-like stocks with extreme recent daily gains are overpriced and underperform (Bali, Cakici & Whitelaw 2011).",
+         "daily returns over the past month.",
+         "ts_max finds the largest daily gain; the minus sign shorts lottery stocks; group_rank compares peers."),
+        ("mom_12_1", {"A": "close"}, "group_rank(ts_delay({A}, 21) / ts_delay({A}, 252), {G})",
+         "Twelve-month momentum skipping the last month: past winners keep winning (Jegadeesh & Titman 1993).",
+         "close price one month ago and one year ago give the 11-month return.",
+         "ts_delay skips the short-term reversal month; the ratio is the 11-month return; group_rank compares peers."),
+        ("amihud", {"A": "returns", "B": "volume", "C": "vwap"}, "group_rank(ts_mean(abs({A}) / ({B} * {C}), 20), {G})",
+         "Illiquid stocks earn a premium for the risk of holding them (Amihud 2002).",
+         "returns, volume and vwap give the price move per dollar traded.",
+         "abs takes the size of the move; dividing by dollar volume scales it; ts_mean smooths a month; group_rank compares peers."),
+        ("overnight", {"A": "open", "B": "close"}, "group_rank(ts_mean({A} / ts_delay({B}, 1) - 1, 20), {G})",
+         "Overnight returns persist because different investor groups trade at the open (Lou, Polk & Skouras 2019).",
+         "open versus the previous close is the overnight return.",
+         "ts_delay gets yesterday's close; ts_mean averages a month of overnight returns; group_rank compares peers."),
+    ]],
     # ===== DAILY SUBMISSION ENGINE: proven datasets x simple single-field templates =====
     # BRAIN tutorial method ("repeatedly change data fields with simple operators like rank / ts_rank").
     # Single dataset = ATOM, <=8 ops and 1 field = Power Pool eligible; one dataset per category = pyramids.

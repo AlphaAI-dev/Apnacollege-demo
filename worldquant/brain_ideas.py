@@ -724,7 +724,9 @@ def main():
     ap.add_argument("--universe", help="with --datasets/--fields: e.g. TOP600")
     args = ap.parse_args()
     os.makedirs(RESULTS, exist_ok=True)
-    chosen = [i for i in IDEAS if not args.ideas or i["name"] in args.ideas.split(",")]
+    wanted = args.ideas.split(",") if args.ideas else []
+    chosen = [i for i in IDEAS if not wanted or any(i["name"] == w or (w.endswith("*") and i["name"].startswith(w[:-1]))
+                                                     for w in wanted)]
     if args.dry:
         for idea in chosen:
             if idea.get("dataset"):
