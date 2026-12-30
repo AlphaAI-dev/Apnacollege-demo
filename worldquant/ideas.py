@@ -463,6 +463,26 @@ IDEAS = [
          "open versus the previous close is the overnight return.",
          "ts_delay gets yesterday's close; ts_mean averages a month of overnight returns; group_rank compares peers."),
     ]],
+    # Research follow-ups to the one classic idea that showed signal (EUR share issuance, Sharpe 1.08).
+    *[dict(
+        name=f"research_{reg.lower()}_{key}", region=reg, category="pv", idea=idea, data=data, ops=ops,
+        fieldsets=[fs], exprs=[expr], windows=[0], groups=["industry", "subindustry"],
+        neutral=["INDUSTRY"], decays=[4, 8], universe=uni,
+    ) for reg, uni in [("EUR", "TOP2500"), ("USA", "TOP3000")]
+      for key, fs, expr, idea, data, ops in [
+        ("issuance_3y", {"A": "sharesout"}, "group_rank(-ts_delta(log({A}), 756), {G})",
+         "Composite share issuance: firms that kept issuing shares over three years underperform and firms that "
+         "kept buying back outperform, because managers issue when shares are overvalued (Daniel & Titman 2006).",
+         "sharesout is shares outstanding; its three-year log change is cumulative net issuance.",
+         "ts_delta measures the three-year change; the minus sign buys firms shrinking their share count; "
+         "group_rank compares within industry so it is not a sector bet."),
+        ("vol_scaled_mom", {"A": "returns"}, "group_rank(ts_sum(ts_delay({A}, 21), 231) / ts_std_dev({A}, 252), {G})",
+         "Risk-managed momentum: past 11-month winners keep winning, and scaling by volatility removes the crash "
+         "risk that makes plain momentum unstable (Barroso & Santa-Clara 2015; Blitz, Huij & Martens 2011).",
+         "daily returns give the 11-month return (skipping the last month) and the one-year volatility.",
+         "ts_delay skips the reversal month; ts_sum adds 11 months of returns; dividing by ts_std_dev scales by "
+         "risk; group_rank compares peers."),
+    ]],
     # ===== DAILY SUBMISSION ENGINE: proven datasets x simple single-field templates =====
     # BRAIN tutorial method ("repeatedly change data fields with simple operators like rank / ts_rank").
     # Single dataset = ATOM, <=8 ops and 1 field = Power Pool eligible; one dataset per category = pyramids.
