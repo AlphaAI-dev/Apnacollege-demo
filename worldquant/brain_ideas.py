@@ -118,6 +118,16 @@ def region_options(brain):
     return out
 
 
+def submitted_ids(brain):
+    """IDs of alphas already submitted (read once per run), so they are never recommended again."""
+    if "submitted" not in _OPTIONS:
+        try:
+            _OPTIONS["submitted"] = {a.get("id") for a in brain.submitted_alphas()}
+        except Exception:
+            _OPTIONS["submitted"] = set()
+    return _OPTIONS["submitted"]
+
+
 def pick_universe(brain, region):
     """Largest universe of a region: the default for known regions, else the biggest TOPn offered."""
     opts = region_options(brain)
@@ -263,7 +273,7 @@ class Engine:
             params["offset"] += 50
         rows = [f for f in rows if f.get("type") in ("MATRIX", "VECTOR") and (f.get("coverage") or 0) >= idea.get("min_coverage", 0.2)
                 and (f.get("dateCoverage") is None or f["dateCoverage"] >= 0.8)    # need ~10 years of history
-                and not re.search(r"(_name|_id|_date|_code|isin|cusip|sedol|ticker|timestamp)$", f["id"])]
+                and not re.search(r"(_name|_id|_date|_code|isin|cusip|sedol|ticker|timestamp|currency|_ccy)$", f["id"])]
         expr = lambda f: f["id"] if f.get("type") == "MATRIX" else f"vec_avg({f['id']})"
         if idea.get("fast_d1"):
             # Fast D1 docs: delta between the overnight (_fast_d1) field and its regular D1 twin
@@ -526,9 +536,11 @@ class Engine:
                  and len(c["fields"]) <= PP_FIELDS and 1 < to < (20 if c["region"] == "ASI" else 30) and tradable)
         reg_ok = reg_ok and tradable
         wanted = (reg_ok and self.target != "powerpool") or (pp_ok and self.target != "regular")
+        if wanted and row["alpha_id"] in submitted_ids(self.brain):
+            wanted = False                      # already submitted: nothing to do
         if wanted and row["alpha_id"] not in self.checked:
             self.checked.add(row["alpha_id"])
-            entry = dict(c=c, row=row, kind="regular" if reg_ok else "powerpool")
+            entry = dict(c=c, row=row, kind="regular" if reg_ok else "powerpool", pp_ok=pp_ok)
             # BRAIN's own sub-universe test already passed: send straight to Check.
             self.queue_check(entry)
         elif s >= 1.0 and fails and not wanted:
@@ -569,6 +581,14 @@ class Engine:
             self.check_done[row["alpha_id"]] = checks
             json.dump(self.check_done, open(CHECKS_FILE, "w"))
         fails = [x.get("name") for x in checks if x.get("result") in ("FAIL", "ERROR")]
+        if "ALREADY_SUBMITTED" in fails:
+            return
+        if (entry.get("kind") == "regular" and entry.get("pp_ok") and fails
+                and set(fails) <= {"PROD_CORRELATION", "SELF_CORRELATION"}):
+            # Power Pool ignores correlation with alphas outside the Power Pool: submit it as Power Pool
+            log(f"  CHECK {row['alpha_id']}: fails {' '.join(fails)} as a regular alpha - "
+                "still fine as a POWER POOL alpha (that test doesn't apply to Power Pool)")
+            entry = dict(entry, kind="powerpool")
         if entry.get("kind") == "powerpool":
             fails = pp_blocking(fails)
             for x in checks:     # a copy of a Power Pool alpha you already submitted

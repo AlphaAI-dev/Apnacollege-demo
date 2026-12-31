@@ -681,6 +681,17 @@ IDEAS += [
          fieldsets=[], exprs=["group_rank(ts_rank(ts_backfill({X}, 60), {d}), {G})"],
          windows=[252, 126], groups=["industry", "sector"], neutral=["INDUSTRY", "COUNTRY"], decays=[4, 8],
          universe="MINVOL1M"),
+    # USA: every sweep_usa_* dataset is already simulated (cached) - fresh proven datasets for AQP / Power Pool
+    dict(name="sweep_usa_more", region="USA", category="auto", dataset="AUTO", popular=True, categories=_CATS,
+         exclude=["analyst4", "fundamental6", "model16", "news12", "option8", "socialmedia12", "sentiment1",
+                  "insiders3", "shortinterest2", "earnings4", "model26", "fundamental2", "news21", "news46",
+                  "option24", "earningscall_sentiment", "model244", "model68", "model313", "board_network",
+                  "sustainable_profit", "earnings_risk", "forum_sentiment", "news_sentiment_transfer", "analyst55"],
+         max_alphas=10**9, n_datasets=12, max_fields=10, min_coverage=0.7, keep_neutral=False, **_SWEEP_TEXT,
+         fieldsets=[], exprs=["group_rank(ts_rank(ts_backfill({X}, 60), {d}), {G})",
+                              "group_rank(ts_zscore(ts_backfill({X}, 60), {d}), {G})"],
+         windows=[252, 126], groups=["industry", "sector"], neutral=["INDUSTRY", "SUBINDUSTRY"], decays=[4, 8],
+         universe="TOP3000"),
     # China (CAC 2026): proven datasets not covered by the chn_* ideas; slow templates for China's costs
     dict(name="sweep_chn", region="CHN", category="auto", dataset="AUTO", popular=True, categories=_CATS,
          exclude=_CHN_COVERED, max_alphas=10**9, n_datasets=10, max_fields=8, min_coverage=0.6, keep_neutral=True,
