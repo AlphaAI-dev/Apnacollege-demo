@@ -93,6 +93,42 @@ NOT_COUNTED = {"ts_backfill", "group_backfill"}
 
 log_lock = threading.Lock()
 
+# Regions BRAIN uses everywhere; others (JPN, IND, KOR, ...) are read from the account's settings.
+KNOWN_REGIONS = {"USA", "EUR", "ASI", "GLB", "CHN"}
+DEFAULT_UNIVERSE = {"USA": "TOP3000", "EUR": "TOP2500", "ASI": "MINVOL1M", "GLB": "TOP3000",
+                    "CHN": "TOP2000U", "AMR": "TOP600"}
+PP_DAILY = 2                    # BRAIN notice: Power Pool quota is now 2 pure Power Pool alphas a day
+_OPTIONS = {}
+
+
+def region_options(brain):
+    """{region: [universes]} this account may simulate (EQUITY, from OPTIONS /simulations); {} if unreadable."""
+    if "regions" in _OPTIONS:
+        return _OPTIONS["regions"]
+    out = {}
+    try:
+        r = brain.request("OPTIONS", f"{API}/simulations")
+        ch = r.json()["actions"]["POST"]["settings"]["children"]
+        uni = ch["universe"]["choices"]["instrumentType"]["EQUITY"]["region"]
+        for reg, items in uni.items():
+            out[reg] = [x.get("value") if isinstance(x, dict) else x for x in items]
+    except Exception as e:
+        log(f"  (could not read the region list from BRAIN: {type(e).__name__}; using defaults)")
+    _OPTIONS["regions"] = out
+    return out
+
+
+def pick_universe(brain, region):
+    """Largest universe of a region: the default for known regions, else the biggest TOPn offered."""
+    opts = region_options(brain)
+    if region in DEFAULT_UNIVERSE and (not opts or DEFAULT_UNIVERSE[region] in opts.get(region, [])):
+        return DEFAULT_UNIVERSE[region]
+    unis = opts.get(region) or []
+    if not unis:
+        return None
+    sized = [(int(m.group(1)), u) for u in unis for m in [re.match(r"TOP(\d+)$", u)] if m]
+    return max(sized)[1] if sized else unis[0]
+
 
 def log(msg=""):
     print(msg, flush=True)
@@ -267,7 +303,8 @@ class Engine:
         sets = [d for d in sets if (d.get("alphaCount") or 0) < idea.get("max_alphas", 1000)
                 and (d.get("alphaCount") or 0) >= idea.get("min_alphas", 0)
                 and (d.get("category") or {}).get("id") not in ("pv", "imbalance")
-                and (not cats or (d.get("category") or {}).get("id") in cats)]
+                and (not cats or (d.get("category") or {}).get("id") in cats)
+                and d["id"] not in idea.get("exclude", ())]
         if idea.get("popular"):     # proven datasets: many alphas exist, so signals are known to be there
             sets.sort(key=lambda d: -(d.get("alphaCount") or 0))
             seen, picked = set(), []
@@ -292,6 +329,14 @@ class Engine:
         return out
 
     def probes(self):
+        for name, idea in list(self.ideas.items()):
+            if idea.get("universe") == "AUTO":
+                u = pick_universe(self.brain, idea["region"])
+                if not u:
+                    log(f"  {name}: region {idea['region']} is not available on your account - skipped")
+                    del self.ideas[name]
+                    continue
+                idea["universe"] = u
         expanded = {}
         for idea in self.ideas.values():
             for sub in (self.expand_auto(idea) if idea.get("dataset") == "AUTO" else [idea]):
@@ -467,6 +512,8 @@ class Engine:
             return
         d0 = c.get("delay", 1) == 0                       # Delay-0 cutoffs: Sharpe 2.69, fitness 1.5
         reg_ok = s >= (2.69 if d0 else SHARPE_MIN) and f >= (1.5 if d0 else FITNESS_MIN) and not fails
+        if c["region"] not in KNOWN_REGIONS and c["region"] != "AMR":
+            reg_ok = s >= 1.2 and f >= 0.7 and not fails      # region cutoffs differ: BRAIN's FAIL list decides
         if c["region"] == "CHN":   # China: Sharpe >= 2.08 / returns >= 8% (D1), 3.5 / 12% (D0); no Power Pool
             reg_ok = (s >= (3.5 if d0 else 2.08) and (row.get("returns") or 0) >= (12 if d0 else 8)
                       and f >= (1.5 if d0 else 1.0) and not fails)
@@ -564,7 +611,8 @@ class Engine:
                  f"Settings: {idea['region']} | D{c['delay']} | {c['universe']} | {c['neut'].title()} | Decay {c['decay']} | "
                  f"Truncation 0.08 | Pasteurization On | NaN Off\n{c['code']}\n"
                  f"{ops} operators, {len(c['fields'])} fields"
-                 f"{' | Power Pool eligible (tag it PowerPoolSelected)' if pp else ''}\n"
+                 f"{' | Power Pool eligible (tag it PowerPoolSelected)' if pp else ''}"
+                 f"{' | likely ATOM (one dataset)' if (idea.get('dataset') and 'rank(cap)' not in c['code']) or idea['category'] == 'pv' else ''}\n"
                  f"Description: {'already saved on the alpha' if saved else 'NOT saved - paste it into Properties > Description'}:\n{desc}\n")
         pyramid = f"{idea['region']}-D{c.get('delay', 1)}-{idea['category']}"
         # Uniqueness drives the value factor (pay): fetch prod-correlation for the ranking.
@@ -658,15 +706,17 @@ class Engine:
         # strong first, then unique (prod-corr under 0.7 beats crowded), then Sharpe
         ranked = sorted(best.values(), key=lambda f: (f[1] < 1.2, (f[4] if f[4] is not None else 0.7) >= 0.7, -f[1]))
         picks, seen = [], set()
+        is_pp = lambda f: len(f) > 5 and f[5].get("kind") == "powerpool"
+        room = lambda f: not is_pp(f) or sum(map(is_pp, picks)) < PP_DAILY
         for f in ranked:
-            if f[3] not in seen and len(picks) < DAILY_QUOTA:
+            if f[3] not in seen and len(picks) < DAILY_QUOTA and room(f):
                 picks.append(f)
                 seen.add(f[3])
         for f in ranked:
-            if f not in picks and len(picks) < DAILY_QUOTA:
+            if f not in picks and len(picks) < DAILY_QUOTA and room(f):
                 picks.append(f)
         if picks:
-            log(f"\n=== SUBMIT THESE {len(picks)} (daily quota {DAILY_QUOTA}; one per pyramid first; "
+            log(f"\n=== SUBMIT THESE {len(picks)} (daily quota {DAILY_QUOTA}, at most {PP_DAILY} pure Power Pool; one per pyramid first; "
                 "Sharpe under 1.2 marked WEAK) ===\n")
             for name, sharpe, block, pyramid, *_ in picks:
                 log(f"[{pyramid}]{'  WEAK - submit only if nothing better' if sharpe < 1.2 else ''}\n{block}")
@@ -720,6 +770,7 @@ def main():
                     help="which alphas to look for (default both)")
     ap.add_argument("--datasets", metavar="REGION", help="list datasets (category, alphas, value score) and exit")
     ap.add_argument("--fields", metavar="DATASET", help="list a dataset's fields with descriptions and exit")
+    ap.add_argument("--regions", action="store_true", help="list the regions and universes your account can simulate")
     ap.add_argument("--delay", type=int, default=1, help="with --datasets/--fields: delay 0 or 1")
     ap.add_argument("--universe", help="with --datasets/--fields: e.g. TOP600")
     args = ap.parse_args()
@@ -741,6 +792,13 @@ def main():
             print(f"  up to {min(n, MAX_VARIANTS)} variations per implementation if the probe shows a signal")
         return
     email, password = credentials()
+    if args.regions:
+        opts = region_options(Brain(email, password))
+        for reg, unis in sorted(opts.items()):
+            print(f"{reg:5} {', '.join(unis)}")
+        if not opts:
+            print("BRAIN did not return the list.")
+        os._exit(0)
     if args.datasets or args.fields:
         explore_data(Brain(email, password), args.datasets or "USA", args.fields, args.delay, args.universe)
         os._exit(0)

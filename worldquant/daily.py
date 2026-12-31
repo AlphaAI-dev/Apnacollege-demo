@@ -2,11 +2,12 @@
 """
 One command a day:  python3 daily.py
 
-  1. Simulates (default 2,500/day; BRAIN allows 5,000), split by priority:
-       USA (Power Pool / ATOM sweeps over proven datasets + hand ideas)   50%
-       EUR + GLB + ASI                                                    30%
-       China competition (CAC 2026)                                       20%
-  2. Picks today's best 4 alphas (the Daily Limit that counts for pay), one per pyramid first.
+  1. Simulates in batches (about 1,500 a day by default; BRAIN allows 5,000):
+       usa 300 (Power Pool, AQP) | asi 200 (themes) | chn 250 (CAC) | eur 150 |
+       new 400 (JPN, IND, KOR, TWN, HKG - 80 each) | glb 100 | amr 100
+     Control+C once skips to the next batch.
+  2. Picks today's best 4 alphas (the Daily Limit that counts for pay), at most 2 pure Power Pool
+     (BRAIN's Power Pool quota), one per pyramid first.
   3. Reads your submitted alphas from BRAIN and writes results/dashboard.html, then opens it:
      today's target, weekly simulations, 100-alpha progress, submission days, pyramids,
      Genius progress, what failed and how to fix it, and the base-fee factors from the
@@ -16,7 +17,8 @@ One command a day:  python3 daily.py
 Nothing is submitted automatically: open each pick, click Check Submission, then submit.
 
     python3 daily.py                 # simulate + dashboard
-    python3 daily.py --budget 600    # more simulations today
+    python3 daily.py --only chn,asi=300   # only some batches (optionally with their own budgets)
+    python3 daily.py --scale 2       # double every batch
     python3 daily.py --dashboard     # only rebuild the dashboard (no simulations)
 
 Record payments (shown on the dashboard) in results/earnings.json, e.g.
@@ -80,20 +82,51 @@ def to_et(ts):
         return None
 
 
-def simulate(brain, budget):
-    # Most budget where submissions come from: USA sweeps + hand ideas, then EUR/GLB, then China.
-    groups = [("USA (Power Pool / ATOM / pyramids)", [i for i in IDEAS if i["region"] == "USA"], 0.4),
-              ("EUR + GLB + ASI", [i for i in IDEAS if i["region"] in ("EUR", "GLB", "ASI")], 0.3),
-              ("AMR Delay 0 (new pyramid, x1.9)", [i for i in IDEAS if i["region"] == "AMR"], 0.1),
-              ("China competition (CAC 2026)", [i for i in IDEAS if i["region"] == "CHN"], 0.2)]
+# Batches: (title, which ideas, default simulations). Run all, or pick with --only chn,asi=300
+NEW_REGIONS = ("JPN", "IND", "KOR", "TWN", "HKG")
+BATCHES = {
+    "usa": ("USA - Power Pool, AQP, pyramids", lambda i: i["region"] == "USA", 300),
+    "asi": ("ASI - themes (Crowding/RAM), Power Pool", lambda i: i["region"] == "ASI", 200),
+    "chn": ("China competition (CAC 2026, ends Jan 3)", lambda i: i["region"] == "CHN", 250),
+    "eur": ("EUR - Power Pool, pyramids", lambda i: i["region"] == "EUR", 150),
+    "glb": ("GLB - global", lambda i: i["region"] == "GLB", 100),
+    "new": ("New regions - JPN, IND, KOR, TWN, HKG (uncrowded pyramids)", lambda i: i["region"] in NEW_REGIONS, 400),
+    "amr": ("AMR - Americas D0/D1 (x1.9 pyramid)", lambda i: i["region"] == "AMR", 100),
+}
+for _r in NEW_REGIONS:              # each new region on its own too: --only jpn
+    BATCHES[_r.lower()] = (f"{_r} only", lambda i, r=_r: i["region"] == r, 100)
+DEFAULT_ORDER = ["usa", "asi", "chn", "eur", "new", "glb", "amr"]
+
+
+def parse_only(text, scale):
+    """'chn,asi=300' -> [('chn', 250), ('asi', 300)]; empty -> every default batch."""
+    out = []
+    for part in (text.split(",") if text else DEFAULT_ORDER):
+        name, _, n = part.strip().lower().partition("=")
+        if name not in BATCHES:
+            raise SystemExit(f"Unknown batch '{name}'. Choose from: {', '.join(BATCHES)}")
+        out.append((name, int(n) if n else int(BATCHES[name][2] * scale)))
+    return out
+
+
+def simulate(brain, plan):
     finalists = []
-    for title, ideas, share in groups:
-        if not ideas:
+    for name, budget in plan:
+        title, test, _ = BATCHES[name]
+        ideas = [i for i in IDEAS if test(i)]
+        if not ideas or budget <= 0:
             continue
-        bi.log(f"\n######## {title}: {int(budget * share)} simulations ########")
-        e = bi.Engine(brain, ideas, int(budget * share))
-        e.run()
-        finalists += e.finalists
+        bi.log(f"\n######## {title}: up to {budget} simulations "
+               "(Control+C once = skip to the next batch) ########")
+        groups = ([[i for i in ideas if i["region"] == r] for r in NEW_REGIONS] if name == "new" else [ideas])
+        groups = [g for g in groups if g]
+        for g in groups:            # "new": each region gets its share, so the last one isn't starved
+            e = bi.Engine(brain, g, budget // len(groups))
+            try:
+                e.run()
+            except KeyboardInterrupt:
+                bi.log("Skipped by Control+C.")
+            finalists += e.finalists
     return finalists
 
 
@@ -105,11 +138,12 @@ def _info(f):
 # pyramids, competitions and Genius). Order = priority when fewer alphas are available.
 CRITERIA = [
     ("Power Pool (leaderboard + easy quota)", lambda f: _info(f).get("kind") == "powerpool"),
-    ("AQP Dec 2026: USA, prod-corr < 0.6", lambda f: _info(f).get("region") == "USA"
-        and f[4] is not None and f[4] < 0.6),
+    ("AQP: USA alpha (Alpha Quality Project counts USA alphas)", lambda f: _info(f).get("region") == "USA"),
     ("China competition (CHN)", lambda f: _info(f).get("region") == "CHN"),
     ("ASI theme x2 (Crowding / RAM neutralization)", lambda f: _info(f).get("region") == "ASI"
         and _info(f).get("neut") in ("CROWDING", "REVERSION_AND_MOMENTUM")),
+    ("New region pyramid (JPN / IND / KOR / TWN / HKG / AMR / GLB)", lambda f: _info(f).get("region")
+        in NEW_REGIONS + ("AMR", "GLB")),
     ("Regular alpha, low prod-corr (value factor)", lambda f: _info(f).get("kind") == "regular"),
     ("New pyramid (category not picked yet)", lambda f: True),
 ]
@@ -122,9 +156,11 @@ def pick_today(finalists):
         best.setdefault(f[0], f)
     ranked = sorted(best.values(), key=lambda f: ((f[4] if f[4] is not None else 0.7) >= 0.7, -f[1]))
     picks, used_pyr = [], set()
+    is_pp = lambda f: _info(f).get("kind") == "powerpool"
+    pp_full = lambda: sum(is_pp(p) for _, p in picks) >= bi.PP_DAILY   # Power Pool quota: 2 a day
     for name, test in CRITERIA:
         for f in ranked:
-            if f in [p for _, p in picks] or not test(f):
+            if f in [p for _, p in picks] or not test(f) or (is_pp(f) and pp_full()):
                 continue
             if name.startswith("New pyramid") and f[3] in used_pyr:
                 continue
@@ -134,7 +170,7 @@ def pick_today(finalists):
     for f in ranked:                                   # fill up to the target, new pyramids first
         if len(picks) >= DAILY_TARGET:
             break
-        if f not in [p for _, p in picks] and f[3] not in used_pyr:
+        if f not in [p for _, p in picks] and f[3] not in used_pyr and not (is_pp(f) and pp_full()):
             picks.append(("Extra (new pyramid)", f))
             used_pyr.add(f[3])
     return picks
@@ -344,16 +380,21 @@ th{{color:var(--mute);font-weight:500}} a{{color:var(--acc)}} .chip{{display:inl
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--budget", type=int, default=2500, help="simulations today (default 2500; BRAIN allows 5000/day)")
+    ap.add_argument("--only", default="", help="batches to run, optionally with budgets: chn,asi=300 "
+                    f"(batches: {', '.join(BATCHES)}; default all: {', '.join(DEFAULT_ORDER)})")
+    ap.add_argument("--scale", type=float, default=1.0, help="multiply every default batch budget, e.g. 1.5")
     ap.add_argument("--dashboard", action="store_true", help="only rebuild the dashboard")
     args = ap.parse_args()
     os.makedirs(bi.RESULTS, exist_ok=True)
     brain = Brain(*credentials())
     picks = []
     if not args.dashboard:
-        picks = pick_today(simulate(brain, args.budget))
+        plan = parse_only(args.only, args.scale)
+        bi.log("Plan: " + ", ".join(f"{n} {b}" for n, b in plan) + f"  (total {sum(b for _, b in plan)} simulations)")
+        picks = pick_today(simulate(brain, plan))
         if picks:
-            bi.log(f"\n=== TODAY'S {len(picks)} PICKS (one per criterion; first 4 submitted count for pay) ===")
+            bi.log(f"\n=== TODAY'S {len(picks)} PICKS (submit the first 4: they count for pay; "
+                   f"at most {bi.PP_DAILY} pure Power Pool a day) ===")
             for name, f in picks:
                 bi.log(f"[{name} | {f[3]}]\n{f[2]}")
         saved = json.load(open(PICKS_FILE)) if os.path.exists(PICKS_FILE) else {}

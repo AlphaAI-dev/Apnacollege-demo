@@ -617,6 +617,81 @@ RETIRED = [
 ]
 
 
+# ===== Batch-run additions (Dec 31): more regions, ATOM-style single-dataset alphas =====
+# Price/volume research ideas that showed signal in EUR (share issuance, risk-managed momentum),
+# repeated in every region. One dataset (pv1) each, so they are ATOM-eligible.
+_PV_RESEARCH = [
+    ("issuance_1y", {"A": "sharesout"}, "group_rank(-ts_delta(log({A}), 252), {G})",
+     "Firms that issue new shares underperform and firms that buy back shares outperform (Pontiff & Woodgate 2008).",
+     "sharesout is shares outstanding; its one-year log change is net share issuance.",
+     "ts_delta measures the one-year change; the minus sign buys firms that shrink their share count; "
+     "group_rank compares within the group so it is not a sector bet."),
+    ("issuance_3y", {"A": "sharesout"}, "group_rank(-ts_delta(log({A}), 756), {G})",
+     "Composite share issuance: firms that kept issuing shares over three years underperform and firms that kept "
+     "buying back outperform, because managers issue when shares are overvalued (Daniel & Titman 2006).",
+     "sharesout is shares outstanding; its three-year log change is cumulative net issuance.",
+     "ts_delta measures the three-year change; the minus sign buys firms shrinking their share count; "
+     "group_rank compares within the group."),
+    ("vol_mom", {"A": "returns"}, "group_rank(ts_sum(ts_delay({A}, 21), 231) / ts_std_dev({A}, 252), {G})",
+     "Risk-managed momentum: past 11-month winners keep winning, and scaling by volatility removes the crash risk "
+     "that makes plain momentum unstable (Barroso & Santa-Clara 2015).",
+     "daily returns give the 11-month return (skipping the last month) and the one-year volatility.",
+     "ts_delay skips the reversal month; ts_sum adds 11 months; dividing by ts_std_dev scales by risk; "
+     "group_rank compares peers."),
+]
+
+
+def _pv_ideas(reg, uni, neut, decays, groups=("industry", "sector")):
+    return [dict(name=f"pv_{reg.lower()}_{key}", region=reg, category="pv", idea=idea, data=data, ops=ops,
+                 fieldsets=[fs], exprs=[expr], windows=[0], groups=list(groups), neutral=neut, decays=decays,
+                 universe=uni)
+            for key, fs, expr, idea, data, ops in _PV_RESEARCH]
+
+
+_SWEEP_TEXT = dict(
+    idea="Cross-sectional signal: stocks whose value of this measure is high versus their own history and their "
+         "peers are being re-rated; the relative position predicts returns over the next weeks.",
+    data="The most-used dataset of each category in this region (signal known to exist).",
+    ops="ts_backfill fills gaps; ts_rank / ts_zscore compare with own history; group_rank compares peers.",
+)
+_CATS = ["analyst", "fundamental", "model", "news", "sentiment", "earnings", "shortinterest", "insiders",
+         "option", "institutions"]
+_CHN_COVERED = ["model26", "model53", "model14", "model25", "model31", "model122", "fundamental5",
+                "fundamental17", "fundamental27", "analyst14", "analyst17", "china_funda_data"]
+
+IDEAS += [
+    # New regions (universe read from your account; a region you can't use is skipped with a message).
+    # Single-country markets: Market / Industry neutralization. Regular alphas (Power Pool is USA/EUR/ASI/GLB).
+    *[dict(name=f"sweep_{reg.lower()}", region=reg, category="auto", dataset="AUTO", popular=True,
+           categories=_CATS, max_alphas=10**9, n_datasets=8, max_fields=10, min_coverage=0.6, **_SWEEP_TEXT,
+           fieldsets=[], exprs=["group_rank(ts_rank(ts_backfill({X}, 60), {d}), {G})",
+                                "group_rank(ts_zscore(ts_backfill({X}, 60), {d}), {G})"],
+           windows=[252, 126], groups=["industry", "sector"], neutral=["INDUSTRY", "MARKET"], decays=[4, 8],
+           universe="AUTO")
+      for reg in ["JPN", "IND", "KOR", "TWN", "HKG", "AMR"]],
+    *[i for reg in ["JPN", "IND", "KOR", "TWN", "HKG", "AMR"]
+      for i in _pv_ideas(reg, "AUTO", ["INDUSTRY", "MARKET"], [4, 8])],
+    # ASI / GLB / CHN: the same price-volume research ideas
+    *_pv_ideas("ASI", "MINVOL1M", ["INDUSTRY", "COUNTRY"], [4, 8]),
+    *_pv_ideas("GLB", "TOP3000", ["COUNTRY", "INDUSTRY"], [4, 8], groups=("industry", "country")),
+    *_pv_ideas("CHN", "TOP2000U", ["INDUSTRY", "SLOW"], [10, 15]),
+    # ASI: used-but-not-crowded datasets ranked by value score (higher pay, lower prod-corr)
+    dict(name="sweep_asi_mid", region="ASI", category="auto", dataset="AUTO", min_alphas=50, max_alphas=20000,
+         categories=_CATS, n_datasets=8, max_fields=8, min_coverage=0.6, **_SWEEP_TEXT,
+         fieldsets=[], exprs=["group_rank(ts_rank(ts_backfill({X}, 60), {d}), {G})"],
+         windows=[252, 126], groups=["industry", "sector"], neutral=["INDUSTRY", "COUNTRY"], decays=[4, 8],
+         universe="MINVOL1M"),
+    # China (CAC 2026): proven datasets not covered by the chn_* ideas; slow templates for China's costs
+    dict(name="sweep_chn", region="CHN", category="auto", dataset="AUTO", popular=True, categories=_CATS,
+         exclude=_CHN_COVERED, max_alphas=10**9, n_datasets=10, max_fields=8, min_coverage=0.6, keep_neutral=True,
+         **_SWEEP_TEXT, fieldsets=[],
+         exprs=["group_rank(ts_rank(ts_backfill({X}, 60), {d}), {G})",
+                "group_rank(ts_mean(ts_backfill({X}, 60), {d}), {G})"],
+         windows=[252, 120], groups=["industry", "sector"], neutral=["SUBINDUSTRY", "INDUSTRY", "SLOW"],
+         decays=[10, 15], universe="TOP2000U"),
+]
+
+
 # Ideas written by the grounded LLM agent (llm_agent.py), each with its own hypothesis.
 # Review results/llm_ideas.json before relying on them; delete an entry to drop it.
 import json as _json
