@@ -84,6 +84,7 @@ def pp_blocking(fails):
 SHARPE_MIN, FITNESS_MIN = 1.58, 1.0   # consultant Delay-1 cutoffs
 ROBUST_RATIO = 0.7
 MAX_VARIANTS = 24
+MAX_EXPLORE = 16                # new variation simulations per idea per run: leaves budget for other datasets
 CHECKS_PER_HOUR = 20
 DAILY_QUOTA = 4                 # BRAIN: "Alpha submissions ... below quota of 4" per day
 QUOTA_FLOOR = 10                # stop sending when this few simulations are left today
@@ -235,6 +236,7 @@ class Engine:
         self.cache = json.load(open(CACHE_FILE)) if os.path.exists(CACHE_FILE) else {}
         self.queue, self.queued, self.bad_lines = deque(), set(), set()
         self.idea_errors, self.bad_ideas = Counter(), set()
+        self.explore_n = Counter()
         self.fingerprints = set()     # (idea, sharpe, fitness, turnover): same data under another field name
         self.check_wait, self.check_times, self.checked = deque(), deque(), set()
         self.sent, self.remaining, self.finalists, self.best = 0, None, [], {}
@@ -255,6 +257,9 @@ class Engine:
             self.handle(c, self.cache[k], cached=True)
         else:
             if c["stage"] > 1:                  # variations of promising signals jump the queue
+                if self.explore_n[c["idea"]] >= MAX_EXPLORE:
+                    return                      # enough variations of this idea: budget goes to the others
+                self.explore_n[c["idea"]] += 1
                 self.queue.appendleft(c)
             else:
                 self.queue.append(c)
@@ -494,18 +499,24 @@ class Engine:
                 "ways) - not explored; slower versions are tested instead.")
         elif c["stage"] == 1:
             if s >= PROBE_SHARPE:
-                self.explore(c, 1)
-                if c["region"] in RISK_NEUT_REGIONS:   # risk-neutralized versions: often higher Sharpe, lower prod-corr
+                if c["region"] in RISK_NEUT_REGIONS:   # first, so the per-idea cap never drops them
                     for rn in ("STATISTICAL", "SLOW_AND_FAST"):
                         self.enqueue(dict(c, neut=rn, stage=2))
+                if any("SUB_UNIVERSE" in x for x in fails) and count_ops(c["code"]) <= 6:
+                    self.enqueue(dict(c, code=f"({c['code']}) * rank(cap)", stage=2,
+                                      fields=sorted(set(c["fields"]) | {"cap"})))
+                if c["region"] == "ASI" and any("JPN" in x for x in fails):
+                    # theme settings don't fix the Japan test; risk-neutralized versions (queued next) and a
+                    # more liquid universe are what passed it
+                    say("    fails the Japan test: trying risk-neutralized versions and the MINVOL10M universe.")
+                    self.explore(c, 1, universe="MINVOL10M")
+                else:
+                    self.explore(c, 1)
                 if any("SUB_UNIVERSE" in x for x in fails):
                     if SMALLER.get(c["universe"]):
                         say(f"    fails the sub-universe test: also trying it on {SMALLER[c['universe']]} "
                             "and with a large-cap tilt (* rank(cap)).")
                         self.explore(c, 1, universe=SMALLER[c["universe"]])
-                    if count_ops(c["code"]) <= 6:
-                        self.enqueue(dict(c, code=f"({c['code']}) * rank(cap)", stage=2,
-                                          fields=sorted(set(c["fields"]) | {"cap"})))
             elif s <= -PROBE_SHARPE and c["region"] in NO_FLIP:
                 say(f"    {c['idea']}: Sharpe {s} - negative, but flipping does not work in {c['region']} "
                     "(short-selling limits); dropped.")
