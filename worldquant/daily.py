@@ -83,19 +83,20 @@ def to_et(ts):
 
 
 # Batches: (title, which ideas, default simulations). Run all, or pick with --only chn,asi=300
-NEW_REGIONS = ("JPN", "IND", "KOR", "TWN", "HKG")
+NEW_REGIONS = ("JPN", "IND", "GBR", "DEU", "KOR", "TWN", "HKG")
 BATCHES = {
     "usa": ("USA - Power Pool, AQP, pyramids", lambda i: i["region"] == "USA", 300),
     "asi": ("ASI - themes (Crowding/RAM), Power Pool", lambda i: i["region"] == "ASI", 200),
     "chn": ("China competition (CAC 2026, ends Jan 3)", lambda i: i["region"] == "CHN", 250),
     "eur": ("EUR - Power Pool, pyramids", lambda i: i["region"] == "EUR", 150),
     "glb": ("GLB - global", lambda i: i["region"] == "GLB", 100),
-    "new": ("New regions - JPN, IND, KOR, TWN, HKG (uncrowded pyramids)", lambda i: i["region"] in NEW_REGIONS, 400),
+    "m110": ("model110 everywhere (the ASI 2.8 signal in every region)", lambda i: i["name"].startswith("m110_"), 250),
+    "new": ("New regions - JPN, IND, GBR, DEU, KOR, TWN, HKG (uncrowded pyramids)", lambda i: i["region"] in NEW_REGIONS, 400),
     "amr": ("AMR - Americas D0/D1 (x1.9 pyramid)", lambda i: i["region"] == "AMR", 100),
 }
 for _r in NEW_REGIONS:              # each new region on its own too: --only jpn
     BATCHES[_r.lower()] = (f"{_r} only", lambda i, r=_r: i["region"] == r, 100)
-DEFAULT_ORDER = ["usa", "asi", "chn", "eur", "new", "glb", "amr"]
+DEFAULT_ORDER = ["m110", "usa", "asi", "chn", "eur", "new", "glb", "amr"]
 
 
 def parse_only(text, scale):
@@ -142,7 +143,7 @@ CRITERIA = [
     ("China competition (CHN)", lambda f: _info(f).get("region") == "CHN"),
     ("ASI theme x2 (Crowding / RAM neutralization)", lambda f: _info(f).get("region") == "ASI"
         and _info(f).get("neut") in ("CROWDING", "REVERSION_AND_MOMENTUM")),
-    ("New region pyramid (JPN / IND / KOR / TWN / HKG / AMR / GLB)", lambda f: _info(f).get("region")
+    ("New region pyramid (JPN / IND / GBR / DEU / KOR / TWN / HKG / AMR / GLB)", lambda f: _info(f).get("region")
         in NEW_REGIONS + ("AMR", "GLB")),
     ("Regular alpha, low prod-corr (value factor)", lambda f: _info(f).get("kind") == "regular"),
     ("New pyramid (category not picked yet)", lambda f: True),

@@ -509,14 +509,22 @@ class Engine:
                     # theme settings don't fix the Japan test; risk-neutralized versions (queued next) and a
                     # more liquid universe are what passed it
                     say("    fails the Japan test: trying risk-neutralized versions and the MINVOL10M universe.")
-                    self.explore(c, 1, universe="MINVOL10M")
+                    self.explore(c, c["sign"], universe="MINVOL10M")
                 else:
-                    self.explore(c, 1)
+                    self.explore(c, c["sign"])
                 if any("SUB_UNIVERSE" in x for x in fails):
                     if SMALLER.get(c["universe"]):
                         say(f"    fails the sub-universe test: also trying it on {SMALLER[c['universe']]} "
                             "and with a large-cap tilt (* rank(cap)).")
-                        self.explore(c, 1, universe=SMALLER[c["universe"]])
+                        self.explore(c, c["sign"], universe=SMALLER[c["universe"]])
+            elif s <= -1.5 and c["region"] in NO_FLIP and c["sign"] > 0:
+                # BRAIN docs: -1 * alpha is not the mirror image here (short-selling limits). A strong negative
+                # signal is still worth ONE simulation of the flipped version: BRAIN's own result decides.
+                say(f"    {c['idea']}: Sharpe {s}. Flipping is not a mirror image in {c['region']}, so the flipped "
+                    "version is simulated once to see what BRAIN says.")
+                idea = self.ideas[c["idea"]]
+                self.enqueue(dict(make(idea, c["fi"], c["ei"], c["d"], c["grp"], c["neut"], c["decay"], sign=-1),
+                                  stage=1))
             elif s <= -PROBE_SHARPE and c["region"] in NO_FLIP:
                 say(f"    {c['idea']}: Sharpe {s} - negative, but flipping does not work in {c['region']} "
                     "(short-selling limits); dropped.")

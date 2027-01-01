@@ -668,13 +668,35 @@ IDEAS += [
                                 "group_rank(ts_zscore(ts_backfill({X}, 60), {d}), {G})"],
            windows=[252, 126], groups=["industry", "sector"], neutral=["INDUSTRY", "MARKET"], decays=[4, 8],
            universe="AUTO")
-      for reg in ["JPN", "IND", "KOR", "TWN", "HKG", "AMR"]],
-    *[i for reg in ["JPN", "IND", "KOR", "TWN", "HKG", "AMR"]
+      for reg in ["JPN", "IND", "KOR", "TWN", "HKG", "GBR", "DEU", "AMR"]],
+    *[i for reg in ["JPN", "IND", "KOR", "TWN", "HKG", "GBR", "DEU", "AMR"]
       for i in _pv_ideas(reg, "AUTO", ["INDUSTRY", "MARKET"], [4, 8])],
     # ASI / GLB / CHN: the same price-volume research ideas
     *_pv_ideas("ASI", "MINVOL1M", ["INDUSTRY", "COUNTRY"], [4, 8]),
     *_pv_ideas("GLB", "TOP3000", ["COUNTRY", "INDUSTRY"], [4, 8], groups=("industry", "country")),
     *_pv_ideas("CHN", "TOP2000U", ["INDUSTRY", "SLOW"], [10, 15]),
+    # model110 (global machine-learning stock model): mdl110_score gave Sharpe 2.8 in ASI with Statistical
+    # neutralization (npqXYEJz). Same dataset in every other region - its sub-scores too (value, quality, ...).
+    *[dict(name=f"m110_{reg.lower()}", region=reg, category="model", dataset="model110", max_fields=8,
+           min_coverage=0.5,
+           idea="A global machine-learning stock-selection model combines sentiment, quality, value, growth, "
+                "momentum and alternative-data factors into one score; stocks whose score is high versus its own "
+                "past year and versus industry peers outperform as the market catches up with that information.",
+           data="model110 is a daily global stock-selection model; each field is its overall score or one of its "
+                "factor sub-scores.",
+           ops="ts_backfill fills gaps; ts_rank / ts_zscore compare today's score with its past year; group_rank "
+               "compares within industry so the bet is not a sector bet.",
+           fieldsets=[], exprs=["group_rank(ts_rank(ts_backfill({X}, 60), {d}), {G})",
+                                "group_rank(ts_zscore(ts_backfill({X}, 60), {d}), {G})"],
+           windows=[252], groups=["industry", "sector"], neutral=neut, decays=[4, 8], universe=uni)
+      for reg, uni, neut in [("GLB", "TOP3000", ["STATISTICAL", "COUNTRY"]),
+                             ("EUR", "TOP2500", ["STATISTICAL", "INDUSTRY"]),
+                             ("USA", "TOP3000", ["STATISTICAL", "INDUSTRY"]),
+                             ("ASI", "MINVOL1M", ["STATISTICAL", "SLOW_AND_FAST"]),
+                             ("JPN", "AUTO", ["INDUSTRY", "MARKET"]), ("IND", "AUTO", ["INDUSTRY", "MARKET"]),
+                             ("GBR", "AUTO", ["INDUSTRY", "MARKET"]), ("DEU", "AUTO", ["INDUSTRY", "MARKET"]),
+                             ("KOR", "AUTO", ["INDUSTRY", "MARKET"]), ("TWN", "AUTO", ["INDUSTRY", "MARKET"]),
+                             ("HKG", "AUTO", ["INDUSTRY", "MARKET"])]],
     # ASI: used-but-not-crowded datasets ranked by value score (higher pay, lower prod-corr)
     dict(name="sweep_asi_mid", region="ASI", category="auto", dataset="AUTO", min_alphas=50, max_alphas=20000,
          categories=_CATS, n_datasets=8, max_fields=8, min_coverage=0.6, **_SWEEP_TEXT,
