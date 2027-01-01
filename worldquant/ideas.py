@@ -470,7 +470,7 @@ IDEAS = [
         neutral=["INDUSTRY"], decays=[4, 8], universe=uni,
     ) for reg, uni in [("EUR", "TOP2500"), ("USA", "TOP3000")]
       for key, fs, expr, idea, data, ops in [
-        ("issuance_3y", {"A": "sharesout"}, "group_rank(-ts_delta(log({A}), 756), {G})",
+        ("issuance_3y", {"A": "sharesout"}, "group_rank(-log({A} / ts_delay({A}, 756)), {G})",
          "Composite share issuance: firms that kept issuing shares over three years underperform and firms that "
          "kept buying back outperform, because managers issue when shares are overvalued (Daniel & Titman 2006).",
          "sharesout is shares outstanding; its three-year log change is cumulative net issuance.",
@@ -621,17 +621,17 @@ RETIRED = [
 # Price/volume research ideas that showed signal in EUR (share issuance, risk-managed momentum),
 # repeated in every region. One dataset (pv1) each, so they are ATOM-eligible.
 _PV_RESEARCH = [
-    ("issuance_1y", {"A": "sharesout"}, "group_rank(-ts_delta(log({A}), 252), {G})",
+    ("issuance_1y", {"A": "sharesout"}, "group_rank(-log({A} / ts_delay({A}, 252)), {G})",
      "Firms that issue new shares underperform and firms that buy back shares outperform (Pontiff & Woodgate 2008).",
      "sharesout is shares outstanding; its one-year log change is net share issuance.",
-     "ts_delta measures the one-year change; the minus sign buys firms that shrink their share count; "
-     "group_rank compares within the group so it is not a sector bet."),
+     "ts_delay gives the share count a year ago; the log of the ratio is the one-year percent change (unitless); "
+     "the minus sign buys firms that shrink their share count; group_rank compares within the group."),
     ("issuance_3y", {"A": "sharesout"}, "group_rank(-ts_delta(log({A}), 756), {G})",
      "Composite share issuance: firms that kept issuing shares over three years underperform and firms that kept "
      "buying back outperform, because managers issue when shares are overvalued (Daniel & Titman 2006).",
      "sharesout is shares outstanding; its three-year log change is cumulative net issuance.",
-     "ts_delta measures the three-year change; the minus sign buys firms shrinking their share count; "
-     "group_rank compares within the group."),
+     "ts_delay gives the share count three years ago; the log of the ratio is the three-year percent change "
+     "(unitless); the minus sign buys firms shrinking their share count; group_rank compares within the group."),
     ("vol_mom", {"A": "returns"}, "group_rank(ts_sum(ts_delay({A}, 21), 231) / ts_std_dev({A}, 252), {G})",
      "Risk-managed momentum: past 11-month winners keep winning, and scaling by volatility removes the crash risk "
      "that makes plain momentum unstable (Barroso & Santa-Clara 2015).",
