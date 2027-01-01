@@ -470,7 +470,7 @@ IDEAS = [
         neutral=["INDUSTRY"], decays=[4, 8], universe=uni,
     ) for reg, uni in [("EUR", "TOP2500"), ("USA", "TOP3000")]
       for key, fs, expr, idea, data, ops in [
-        ("issuance_3y", {"A": "sharesout"}, "group_rank(-log({A} / ts_delay({A}, 756)), {G})",
+        ("issuance_3y", {"A": "sharesout"}, "group_rank(-ts_delta(log({A}), 756), {G})",
          "Composite share issuance: firms that kept issuing shares over three years underperform and firms that "
          "kept buying back outperform, because managers issue when shares are overvalued (Daniel & Titman 2006).",
          "sharesout is shares outstanding; its three-year log change is cumulative net issuance.",
@@ -626,7 +626,7 @@ _PV_RESEARCH = [
      "sharesout is shares outstanding; its one-year log change is net share issuance.",
      "ts_delay gives the share count a year ago; the log of the ratio is the one-year percent change (unitless); "
      "the minus sign buys firms that shrink their share count; group_rank compares within the group."),
-    ("issuance_3y", {"A": "sharesout"}, "group_rank(-ts_delta(log({A}), 756), {G})",
+    ("issuance_3y", {"A": "sharesout"}, "group_rank(-log({A} / ts_delay({A}, 756)), {G})",
      "Composite share issuance: firms that kept issuing shares over three years underperform and firms that kept "
      "buying back outperform, because managers issue when shares are overvalued (Daniel & Titman 2006).",
      "sharesout is shares outstanding; its three-year log change is cumulative net issuance.",
